@@ -1,0 +1,63 @@
+project:
+  number: 23
+  name: Research Output of Egyptian Universities
+  team_number: null
+  instructor_parameter: null
+  python_version: "3.11"
+
+paths:
+  raw: data/raw
+  interim: data/interim
+  rejected: data/rejected
+  final: data/final
+  manifest: data/raw/MANIFEST.csv
+  reports: reports
+  figures: reports/figures
+  logs: logs
+
+sources:
+  ror:
+    url: https://zenodo.org/communities/ror-data
+    version: null
+  openalex:
+    url: https://api.openalex.org
+  crossref:
+    url: https://api.crossref.org
+  wikipedia:
+    url: https://en.wikipedia.org/wiki/List_of_universities_in_Egypt
+
+collection:
+  start_year: null
+  end_year: null
+  work_types: null
+  crossref_strategy: null
+  source_priority: null
+
+api:
+  contact_email: null
+  timeout_seconds: 30
+  max_retries: 3
+  backoff_seconds: 2
+  rate_limit: null
+
+scraping:
+  delay_seconds: 1
+  use_cache: true
+
+matching:
+  fuzzy_threshold: 90
+  minimum_score_margin: 5
+
+validation:
+  min_publication_year: 1950
+  minimum_checks: 8
+  stop_on_critical_failure: true
+
+pipeline:
+  mode: offline
+  sample_size: 10
+
+logging:
+  level: INFO
+  timezone: UTC
+  file: logs/pipeline.log
