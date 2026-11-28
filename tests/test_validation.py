@@ -1120,3 +1120,32 @@ def test_publication_gate(config, scenario):
     allowed, reasons = publication_gate(results, config, mode, required)
     assert allowed == (scenario == "valid")
     assert bool(reasons) == (scenario != "valid")
+
+
+
+@pytest.mark.parametrize(
+    "publication_date,date_precision,publication_year",
+    [
+        ("2022-02-30", "day", 2022),
+        ("2020", "month", 2020),
+        ("2020-05-15", "day", 2021),
+    ],
+)
+def test_invalid_publication_date_consistency(
+    valid_datasets,
+    publication_date,
+    date_precision,
+    publication_year,
+):
+    from src.validation import check_publication_date
+
+    works, _, _ = valid_datasets
+
+    works.loc[0, "publication_date"] = publication_date
+    works.loc[0, "date_precision"] = date_precision
+    works.loc[0, "publication_year"] = publication_year
+
+    result = check_publication_date(works)
+
+    assert not result.passed
+    assert result.failing_rows == 1
