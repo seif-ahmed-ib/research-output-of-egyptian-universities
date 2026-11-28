@@ -206,7 +206,7 @@ def verify_raw_data(config, project_root=None):
     from src.validation import check_manifest_integrity
     from src.logging_utils import get_logger
 
-    
+
     logger = get_logger("pipeline")
     root = Path(PROJECT_ROOT if project_root is None else project_root).resolve()
 
