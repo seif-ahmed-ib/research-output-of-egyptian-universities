@@ -20,3 +20,6 @@ __pycache__/
 # Operating system files
 Thumbs.db
 .DS_Store
+
+# Generated runtime logs
+/logs/*.log
