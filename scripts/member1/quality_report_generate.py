@@ -22,7 +22,7 @@ from src.profiling import (
 
 RAW = Path("data/raw/ror/v2.16-2026-11-19-ror-data.zip")
 INTERIM = Path("data/interim/ror_egyptian_organizations.csv")
-REVIEW = Path("reports/ror_university_review_round20.csv")
+REVIEW = Path("reports/ror_university_review_round21.csv")
 FIGURE_NAMES = (
     "member1_ror_missingness_before_cleaning.png",
     "member1_ror_organization_types_before_cleaning.png",
@@ -83,7 +83,7 @@ def build_report(raw=RAW, interim=INTERIM, review_path=REVIEW):
     return f"""# Data Quality Report — Member 1 / Generated ROR baseline
 
 **Generated (UTC):** {updated}
-**Status:** Draft. Team inclusion rules, downstream cleaning and shared manifest are pending.
+**Status:** Draft ROR profiling. Scope rules are applied; entity-specific checks and downstream cleaning are pending.
 
 ## Source
 
@@ -113,11 +113,11 @@ An empty `[]` array is **not** a null.
 
 Types may overlap and **education is not synonymous with university**.
 
-## Provisional university-review decisions
+## Round 21 university-review decisions
 
 {md_table(['Review status', 'Records'], review_rows)}
 
-Input: `{review_path.as_posix()}`. Five policy cases are pending in the Round 20 review; no inclusion decision is inferred by this report. ROR-only excluded links are not treated as independently verified evidence.
+Input: `{review_path.as_posix()}`. Two entity-specific records remain under review in Round 21; scope rules have been applied, while identity or historical evidence remains pending. ROR-only excluded links are not treated as independently verified evidence.
 
 ## Figures
 

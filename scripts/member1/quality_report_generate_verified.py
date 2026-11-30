@@ -28,7 +28,7 @@ def generate_verified_report():
     )
 
     review = pd.read_csv(
-        "reports/ror_university_review_round20.csv",
+        "reports/ror_university_review_round21.csv",
         dtype="string",
     )
 
@@ -44,12 +44,12 @@ def generate_verified_report():
     statuses = review["review_status"].value_counts()
 
     assert len(organizations) == 293
-    assert len(universities) == 69
+    assert len(universities) == 72
     assert len(review) == 293
 
-    assert statuses.get("accepted", 0) == 69
+    assert statuses.get("accepted", 0) == 72
     assert statuses.get("excluded", 0) == 219
-    assert statuses.get("needs_review", 0) == 5
+    assert statuses.get("needs_review", 0) == 2
 
     assert organizations["ror_id"].is_unique
     assert universities["ror_id"].is_unique
@@ -89,13 +89,13 @@ def generate_verified_report():
     report = build_report()
 
     old_status = (
-        "**Status:** Draft. Team inclusion rules, "
-        "downstream cleaning and shared manifest are pending."
+        "**Status:** Draft ROR profiling. Scope rules are applied; "
+        "entity-specific checks and downstream cleaning are pending."
     )
 
     new_status = (
         "**Status:** Verified ROR baseline and shared manifest. "
-        "University scope remains provisional (5 pending cases); "
+        "Round 21 has 2 entity-specific ROR reviews open; "
         "downstream cleaning is pending."
     )
 
@@ -111,19 +111,19 @@ def generate_verified_report():
 | Egyptian ROR organizations | {len(organizations)} |
 | Accepted university candidates | {len(universities)} |
 | Excluded organizations | {statuses['excluded']} |
-| Pending policy cases | {statuses['needs_review']} |
+| Pending entity-specific reviews | {statuses['needs_review']} |
 | Shared manifest checks passed | {len(results)} |
 | Manifest registered snapshots | {len(manifest)} |
 
 - University handoff: `data/interim/ror_universities.csv`.
-- University inclusion decisions: `reports/ror_university_review_round20.csv`.
-- Special-case evidence: `reports/ror_scope_evidence_proposals_round20.csv`.
+- University inclusion decisions: `reports/ror_university_review_round21.csv`.
+- Special-case evidence: `reports/ror_scope_decisions_round21.csv`.
 - All university ROR IDs occur in the Egyptian organizations table.
 - Pending university cases are excluded from the handoff.
 - All tested raw references point to registered snapshots.
 - The ROR manifest retrieval timestamp is an explicitly
   documented filesystem estimate, not a verified download time.
-- The five special-case inclusion decisions need team approval.
+- Round 21 applies the scope rules; Zewail City and El Asher University remain under specific evidence review.
 - The research collection period is still unconfigured.
 - After-cleaning metrics require outputs from the responsible members.
 
@@ -154,7 +154,7 @@ def main():
     print("=== VERIFIED QUALITY REPORT ===")
     print("Created:", args.output)
     print("Manifest checks:", checks)
-    print("Accepted: 69 | Excluded: 219 | Pending: 5")
+    print("Accepted: 72 | Excluded: 219 | Pending: 2")
     print("Source datasets unchanged.")
     print("VERIFIED REPORT GENERATION: PASSED")
 

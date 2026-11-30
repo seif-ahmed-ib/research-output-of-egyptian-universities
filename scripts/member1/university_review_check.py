@@ -3,7 +3,7 @@
 Run from repository root:
     python -m scripts.member1.university_review_check
 
-Accepted/excluded/pending decisions remain under team review.
+Round 21 applies the scope rules; unresolved entity-specific evidence remains visible.
 """
 
 from pathlib import Path
@@ -39,8 +39,8 @@ def audit(organizations_path, review_path, accepted_draft_path):
     print("=== UNIVERSITY REVIEW AUDIT ===")
     print("All organizations:", len(organizations))
     print("Review status counts:\n", counts.to_string())
-    print("Accepted draft agrees with source data: PASSED")
-    print("Policy decisions are not finalized by this audit")
+    print("Accepted university list agrees with source data: PASSED")
+    print("Entity-specific reviews remain documented in the review CSV")
     print("No files modified")
     return counts
 
@@ -50,9 +50,9 @@ def main():
     parser.add_argument("--organizations", type=Path, default=Path(
         "data/interim/ror_egyptian_organizations.csv"))
     parser.add_argument("--review", type=Path, default=Path(
-        "reports/ror_university_review_round20.csv"))
+        "reports/ror_university_review_round21.csv"))
     parser.add_argument("--accepted-draft", type=Path, default=Path(
-        "data/interim/ror_universities_draft_round17.csv"))
+        "data/interim/ror_universities.csv"))
     args = parser.parse_args()
     audit(args.organizations, args.review, args.accepted_draft)
 
