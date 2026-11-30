@@ -1,5 +1,7 @@
 # Project 23 — Member 1 / Phase 1: Complete Work History, Decisions & Troubleshooting
 
+> **CURRENT HANDOFF — ROUND 21 (2026-11-30):** 293 Egyptian ROR organizations; 72 accepted university candidates, 219 excluded, 2 institution-specific reviews and 1 separately documented unmatched university. The older figures below remain historical evidence. For the latest worklog status, see `docs/member1_current_handoff_index.md`.
+
 > **Project:** Research Output of Egyptian Universities
 > **Owner / scope:** Member 1 — Files, ROR source ingestion, source profiling, university eligibility review and source documentation
 > **Working branch:** `feature/member1-files`
@@ -699,8 +701,72 @@ A: They show current automated checks passed locally. They do not resolve instit
 
 | Date (UTC) | Change | Files | Evidence / tests | Team approval needed? |
 |---|---|---|---|---|
-| — | *No subsequent local change is claimed in this document.* | — | — | — |
+| 2026-11-30 | Round 21 eligibility and reporting update | Official university list, review, decisions, unmatched, scripts, reports, tests | 163 tests passed; 11 manifest checks passed | Two institution-specific reviews and downstream research dates remain outstanding |
 
 ---
 
 *Prepared from the recorded 29–30 November 2026 PowerShell work and conversation-level outputs. Counts, success messages and failures are historical observations, not fresh execution inside the repository. Keep this documentation separate from the large raw PowerShell transcript; do not include private machine logs in a public pull request without review.*
+
+
+## 8. Round 21 implementation and follow-up, 2026-11-30
+
+### Stage 26 — Eligibility rules applied to actual ROR institutions
+
+- Started with the 293 Egyptian ROR organizations from release v2.16 (2026-11-19).
+- Round 20: 69 accepted, 219 excluded, 5 pending; kept intact as historical source evidence.
+- Confirmed the Egypt-located ROR records for Arab Open University (`037bdd431`),
+  AASTMT (`0004vyj87`) and the Arab Academy for Management, Banking and Financial
+  Sciences (`03dtnq041`); classified those three as `accepted` in Round 21.
+- Round 21: **72 accepted / 219 excluded / 2 needs_review = 293**.
+- Zewail City (`04w5f4y88`) remains under review for correct university identity
+  and research-city attribution; El Asher University (`042967d53`) remains under
+  review for independently confirmed historical activity and collection dates.
+- Hurghada University was recorded separately as `unmatched` with a blank ROR ID.
+  Its listing is supported by the Supreme Council of Universities' official
+  government-universities page; a ROR match was not inferred or invented.
+
+### Stage 27 — Safe promotion and data contract checks
+
+- `data/interim/ror_universities.csv` increased by exactly **three rows**;
+  all 69 previously accepted rows and the existing ten-column schema were preserved.
+- `reports/ror_university_review_round21.csv` contains all 293 ROR entities.
+- `reports/ror_scope_decisions_round21.csv` documents decisions and evidence
+  for the five named institutions; `reports/ror_unmatched_universities_round21.csv`
+  tracks the unmatched institution outside the ROR denominator.
+- The team-owned contracts, manifest and pipeline were not modified.
+
+### Stage 28 — Generators, report verification and regression tests
+
+- Updated Member 1-only scripts to use the Round 21 review and current accepted CSV.
+- Generated `reports/data_quality_report_member1_verified_round21.md` from the
+  current data; manifest integrity checks passed **11/11**.
+- Updated the university review audit and added
+  `tests/test_member1_round21_review.py` to assert membership, pending records,
+  separate unmatched record and verified quality-report totals.
+- Full shared test suite observed on the local branch: **163 passed**.
+- Created `docs/member1_round21_scope_handoff.md` with the adopted scope instructions,
+  actual per-institution decisions and specific pending evidence checks.
+
+### Stage 29 — Version-control history and documentation reconciliation
+
+- Original Phase 1 work was committed and pushed as `7d1d3e7` (36 files).
+- Round 21 was committed and pushed as `a7cee37` (10 changed/new files).
+- Both commits target `feature/member1-files`; neither was a direct push to `main`.
+- This follow-up updates the current source-evaluation report and explanatory
+  documents, corrects the official evidence link for Hurghada University,
+  and reruns the notebook against Round 21. Historical Round 20 content remains
+  readable and is marked as historical.
+
+### Remaining boundaries / not claimed as finished
+
+- Two institution-specific ROR reviews remain open (Zewail City and El Asher).
+- No final research collection date window was supplied to Member 1.
+- OpenAlex/Crossref publication collection, Wikipedia scraping, research attribution,
+  cross-source matching, cleaning and after-cleaning metrics belong to the
+  responsible teammates or require their downstream files.
+- `reports/source_evaluation.md` and `reports/data_quality_report.md` are
+  team-level submission paths; do not overwrite teammate files without agreement.
+
+**Current handoff index:** `docs/member1_current_handoff_index.md`.
+**Current report:** `reports/data_quality_report_member1_verified_round21.md`.
+**Current evaluation:** `reports/source_evaluation_member1_round21_handoff.md`.

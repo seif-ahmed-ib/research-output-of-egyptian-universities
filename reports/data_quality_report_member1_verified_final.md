@@ -1,5 +1,7 @@
 # Data Quality Report — Member 1 / Generated ROR baseline
 
+> **HISTORICAL ROUND 20 REPORT:** The 69 accepted / 5 pending counts below reflect the earlier snapshot. Current report: `reports/data_quality_report_member1_verified_round21.md`.
+
 **Generated (UTC):** 2026-11-30T17:40:29+00:00
 **Status:** Verified ROR baseline and shared manifest. University scope remains provisional (5 pending cases); downstream cleaning is pending.
 

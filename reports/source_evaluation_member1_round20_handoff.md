@@ -1,5 +1,7 @@
 # Source Evaluation - Project 23 Phase 1
 
+> **HISTORICAL ROUND 20 EVALUATION:** This file retains earlier counts and pending decisions. See the updated `reports/source_evaluation_member1_round21_handoff.md` for current figures.
+
 **Status:** Local draft; pending team review.
 
 **Evaluation date:** 2026-11-29.

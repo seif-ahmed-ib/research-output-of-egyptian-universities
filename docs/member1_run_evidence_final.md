@@ -1,5 +1,7 @@
 # Member 1 — Verified execution evidence (Phase 1)
 
+> **CURRENT HANDOFF — ROUND 21 (2026-11-30):** 293 Egyptian ROR organizations; 72 accepted university candidates, 219 excluded, 2 institution-specific reviews and 1 separately documented unmatched university. The older figures below remain historical evidence. For the latest execution evidence, see `docs/member1_current_handoff_index.md`.
+
 This is a **curated record of outputs supplied in `Windows PowerShell 5.docx` and in the conversation**, not the complete PowerShell transcript. It captures successful runs and omits exploratory failures. Nothing here claims a new execution on the recipient's computer.
 
 ## 1. ROR source download / integrity
@@ -153,3 +155,39 @@ This pass count was observed **before** the package was created. It is not a pro
 ```
 
 Read `docs/member1_phase1_walkthrough.md` alongside `notebooks/member1_phase1_ror_lab_validated.ipynb` for explanations tied to the taught section concepts.
+
+
+## 10. Round 21 latest execution evidence — supersedes older count summaries
+
+The earlier 69-accepted/5-pending and 160-test blocks above are **historical**.
+The latest recorded execution on 2026-11-30 produced:
+
+```text
+=== UNIVERSITY REVIEW AUDIT ===
+All organizations: 293
+Review status counts:
+excluded        219
+accepted         72
+needs_review      2
+Accepted university list agrees with source data: PASSED
+
+=== VERIFIED QUALITY REPORT ===
+Created: reports/data_quality_report_member1_verified_round21.md
+Manifest checks: 11
+Accepted: 72 | Excluded: 219 | Pending: 2
+VERIFIED REPORT GENERATION: PASSED
+
+=== FULL TEST SUITE ===
+163 passed
+ROUND 21 STAGING VERIFIED: PASSED
+ROUND 21 COMMIT VERIFIED: PASSED
+ROUND 21 PUSH VERIFIED
+```
+
+The last push was verified by comparing the local and remote heads of
+`feature/member1-files` after pushing commit `a7cee37`. This does not
+mean that a Pull Request was merged or that the team approved the submission.
+
+The following documentation synchronization is an additional local change:
+updates to the source evaluation, history, notebook and corrected SCU link.
+It requires a new test run, review and subsequent Member 1-only commit/push.

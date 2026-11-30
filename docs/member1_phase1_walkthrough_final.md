@@ -1,5 +1,7 @@
 # Project 23 — Member 1 Phase 1: Code & Defense Walkthrough
 
+> **CURRENT HANDOFF — ROUND 21 (2026-11-30):** 293 Egyptian ROR organizations; 72 accepted university candidates, 219 excluded, 2 institution-specific reviews and 1 separately documented unmatched university. The older figures below remain historical evidence. For the latest walkthrough, see `docs/member1_current_handoff_index.md`.
+
 **Purpose:** Explain **what was executed, why, and how to demonstrate it** to the instructor. This is a new Member 1 note, not a replacement for `README.md`, `docs/data_contracts.md` or the team's shared reports.
 
 ## 1. What belongs where?
@@ -144,3 +146,33 @@ Most recent user run: **160 passed**. This number is not automatically the new r
 - `Project23_Member1_Phase1_files.md`.
 - The user's execution log `Windows PowerShell 5.docx` (not committed to the repository).
 - Course section notebooks: `Week01_Foundations_Discovery.ipynb`, `Week02_Student_File_Ingestion.ipynb`, `Week05_Student_Data_Cleaning.ipynb`.
+
+
+## 10. Round 21 current walkthrough — supplement to historical sections
+
+The earlier 69 / 219 / 5 figures describe **Round 20**, not the current handoff.
+The current source of truth is **72 accepted, 219 excluded, 2 pending**, with
+**one separately documented unmatched university** (Hurghada University).
+
+- Review CSV: `reports/ror_university_review_round21.csv`.
+- Official university list: `data/interim/ror_universities.csv` (72 rows).
+- Scope case evidence: `reports/ror_scope_decisions_round21.csv`.
+- Unmatched register: `reports/ror_unmatched_universities_round21.csv`.
+- Latest verified quality report: `reports/data_quality_report_member1_verified_round21.md`.
+- Source evaluation: `reports/source_evaluation_member1_round21_handoff.md`.
+- Notebook: `notebooks/member1_phase1_ror_lab_validated.ipynb` (updated and re-executed for Round 21).
+
+### Reproduction from the repository root
+
+```powershell
+& .\.venv\Scripts\python.exe -B -m scripts.member1.snapshot_check
+& .\.venv\Scripts\python.exe -B -m scripts.member1.extraction_check
+& .\.venv\Scripts\python.exe -B -m scripts.member1.profile_check
+& .\.venv\Scripts\python.exe -B -m scripts.member1.university_review_check
+& .\.venv\Scripts\python.exe -B -m pytest -q
+```
+
+**Evidence last observed before this documentation sync:** 163 tests passed,
+11 manifest checks passed. Re-run tests after any future change.
+Two actual institution-specific checks remain open. They are not pending
+policy-definition questions; they need official identity/date evidence.
