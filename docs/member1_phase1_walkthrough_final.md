@@ -1,0 +1,146 @@
+# Project 23 — Member 1 Phase 1: Code & Defense Walkthrough
+
+**Purpose:** Explain **what was executed, why, and how to demonstrate it** to the instructor. This is a new Member 1 note, not a replacement for `README.md`, `docs/data_contracts.md` or the team's shared reports.
+
+## 1. What belongs where?
+
+| Repo path | Why this exists |
+|---|---|
+| `src/files.py` | Production-grade helpers the user already implemented and tested: hashing, no-overwrite snapshot download, ZIP extraction, conversion and CSV export |
+| `src/profiling.py` | Production profiling functions already implemented and tested, including missingness, JSON arrays, structure, type distribution, and plots |
+| `tests/test_member1_*.py` | Existing user-created tests for the code above (160 passed in most recent shared run) |
+| `scripts/member1/snapshot_check.py` | Offline demonstration of file provenance and ZIP integrity |
+| `scripts/member1/extraction_check.py` | Demonstrate a repeatable raw ZIP → Egyptian records comparison |
+| `scripts/member1/profile_check.py` | Demonstrate data-quality metrics with pandas |
+| `scripts/member1/university_review_check.py` | Demonstrate reviewed inclusion statuses without changing decisions |
+| `scripts/member1/quality_report_generate.py` | Recompute a **new** report from current files |
+| `notebooks/member1_phase1_ror_lab_validated.ipynb` | A section-style interactive workbook with short cells and visible output |
+| `reports/data_quality_report_member1_updated.md` | A documented summary of previously observed, successful runs |
+
+**Do not copy the 1,673-page PowerShell log into the repo.** It is an audit trail with experiments and failed attempts, not the final implementation. The existing repository files are the primary source of truth; these scripts illustrate and reproduce their behavior.
+
+## 2. Week 01 — Foundations and discovery
+
+Section-style ideas: `pd.DataFrame`, `df.head()`, `.shape`, `.dtypes`, `.isna().sum()`, `.nunique()`, `value_counts()`, filtering with `.loc[]`.
+
+```python
+import pandas as pd
+
+df = pd.read_csv('data/interim/ror_egyptian_organizations.csv', dtype='string')
+print(df.shape)                            # Actual observed: (293, 10)
+print(df[['ror_id','name_en']].head(5))   # Peek without changing source
+print(df.isna().sum())                   # Missing values
+print(df['country_code'].value_counts())
+```
+
+**Why 293?** `country_code == "EG"` selects Egyptian ROR **organizations**; 126 have the **education** type, but that includes more than universities. The *accepted* university list currently has 69 records with five pending team decisions.
+
+## 3. Week 02 — File ingestion, ZIP and JSON
+
+The ROR source is an immutable versioned ZIP containing JSON and CSV. The successful script uses `hashlib.sha256`, `zipfile.ZipFile`, `json`, and `pathlib.Path` rather than editing the original.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.member1.snapshot_check
+.\.venv\Scripts\python.exe -m scripts.member1.extraction_check
+```
+
+What to show: valid ZIP, expected SHA256, iteration over `locations` with `geonames_details.country_code == 'EG'`, mapping `names` to two preferred language columns, and a JSON `raw_ref` pointing to the ZIP member and array index.
+
+**Important nuance:** `json.load` inside the current `iter_egyptian_ror_records()` loads the full JSON array; it was successful on this snapshot but may require memory. This is not a streaming parser.
+
+**Why no overwrite?** Raw snapshots must retain the exact downloaded bytes for the instructor's hash check. For interim data, no-overwrite is the current safety policy to preserve teammates' work; the team's eventual shared pipeline may use a coordinated regeneration strategy.
+
+## 4. Week 05 — Data quality (not destructive cleaning)
+
+The notebook follows the familiar section patterns without mutating the raw records:
+
+```python
+print(df.isna().sum())
+print(df.duplicated().sum())
+print(df['ror_id'].duplicated().sum())
+print(df['organization_type'].head(3))
+```
+
+Then use tested functions:
+
+```python
+from src.profiling import profile_columns, profile_json_arrays
+from src.profiling import profile_dataset_structure, profile_organization_types
+
+profile_columns(df)
+profile_json_arrays(df, ['aliases','acronyms','organization_type','relationships'])
+profile_dataset_structure(df, key_column='ror_id')['summary']
+profile_organization_types(df)
+```
+
+Run in terminal:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.member1.profile_check
+```
+
+**Observed (2026-11-30):** 293 × 10; 0 exact duplicates; 0 missing or duplicated ROR IDs; `name_ar` missing 137; `name_en` missing 33; both preferred names missing in 26 records; zero invalid JSON arrays; zero invalid raw refs; nine distinct ROR organization types.
+
+**What is missing vs empty?** `pd.isna()` detects null; a string cell containing `[]` is a valid non-null JSON array whose length is zero. This explains why 185 `aliases` are empty while the column has 0 missing values.
+
+**Why is `former_names` 100% missing?** The current code returns `None` for this column. This is a mapping limitation, not a proven absence of historical names.
+
+**Why no numeric/date ranges?** The current ten-column interim schema is intentionally loaded as strings. The function only calculates min/max for numeric and datetime-typed columns; it does not guess how to convert arbitrary source text.
+
+## 5. Review audit / policy decisions
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.member1.university_review_check
+```
+
+The script checks that all 293 organizations have a unique review record, the 69 accepted IDs correspond to a *draft* CSV drawn from the source organizations, and only known status labels occur. It does **not** settle the five team-policy questions on academies, branches, inactive institutions, or Zewail City's ROR mapping.
+
+`reports/ror_university_review_round20.csv` remains **69 accepted / 219 excluded / 5 needs_review**. Do **not** hand off the draft as a finalized university scope without team agreement.
+
+## 6. Charts and report regeneration
+
+The Member 1 figures were generated and validated on the user's local repository:
+
+- `reports/figures/member1_ror_missingness_before_cleaning.png`
+- `reports/figures/member1_ror_organization_types_before_cleaning.png`
+
+Both use the real source CSV, not typed-in counts. The figures themselves are **already in the user's repo working tree** and are not part of this package. Preserve them when staging.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.member1.quality_report_generate --output reports/data_quality_report_member1_regenerated.md
+```
+
+This command **creates a fresh report file** from your current inputs. It refuses an existing path. Do not write back into the team's shared report until its owner approves.
+
+## 7. Reproducing tests and auditing Git
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+git branch --show-current
+git status --short
+git diff --check
+```
+
+Most recent user run: **160 passed**. This number is not automatically the new result; rerun after installation. `git diff --check` does **not** check untracked file contents. `??` = untracked; review the exact filenames before staging them. Do not run `git add .`, `git reset --hard`, or any deletion/overwrite command.
+
+## 8. Defense quick questions
+
+**Q: What is the difference between 152,297, 293, 126 and 69?** 152,297 = global ROR records in v2.16. 293 = Egyptian organizations from locations. 126 = Egyptian records with education type. 69 = manually accepted university candidates pending five additional decisions.
+
+**Q: Why preserve `raw_ref`?** It links each extracted row to a ZIP file, a JSON array index and a source ROR ID so it can be traced to its raw record.
+
+**Q: Why can one organization appear in more than one type chart bar?** `organization_type` is a JSON list, so e.g. `education` and `funder` can both apply.
+
+**Q: Did you replace missing names?** No. We preserved values/languages from ROR; missing preferred-language columns are measured, not invented.
+
+**Q: Is the whole phase done?** Not fully: the five university-scope decisions, shared manifest/data contracts and the after-cleaning report updates require team coordination. Do not claim completion of those items.
+
+**Q: Which parts come from the sections?** DataFrame inspection and `value_counts` (Week 01); CSV/ZIP/JSON read and provenance (Week 02); missingness and duplicate checks (Week 05). `src` functions are project-specific adaptations and our checks are more detailed than the minimal in-class examples.
+
+## 9. Sources used to build this walkthrough
+
+- Course pack: `Data_Wrangling_Projects.pdf`, Project 23, page 26, and common assessment rules pp. 1–2.
+- `Project23_Research Output of Egyptian Universities_Team_Plan.pdf`, Phase 1, page 2.
+- `Project23_Member1_Phase1_files.md`.
+- The user's execution log `Windows PowerShell 5.docx` (not committed to the repository).
+- Course section notebooks: `Week01_Foundations_Discovery.ipynb`, `Week02_Student_File_Ingestion.ipynb`, `Week05_Student_Data_Cleaning.ipynb`.

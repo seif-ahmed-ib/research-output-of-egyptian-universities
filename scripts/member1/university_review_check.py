@@ -1,0 +1,61 @@
+"""Week 01 / Discovery: audit university decisions, without changing them.
+
+Run from repository root:
+    python -m scripts.member1.university_review_check
+
+Accepted/excluded/pending decisions remain under team review.
+"""
+
+from pathlib import Path
+import argparse
+
+import pandas as pd
+
+
+def audit(organizations_path, review_path, accepted_draft_path):
+    organizations = pd.read_csv(organizations_path, dtype="string")
+    review = pd.read_csv(review_path, dtype="string")
+    draft = pd.read_csv(accepted_draft_path, dtype="string")
+
+    assert organizations["ror_id"].is_unique
+    assert review["ror_id"].is_unique
+    assert draft["ror_id"].is_unique
+    assert set(organizations["ror_id"]) == set(review["ror_id"])
+    assert set(review["review_status"].unique()) <= {
+        "accepted", "excluded", "needs_review"
+    }
+
+    counts = review["review_status"].value_counts()
+    expected_ids = set(review.loc[review["review_status"].eq("accepted"), "ror_id"])
+    assert set(draft["ror_id"]) == expected_ids
+    assert len(draft) == len(expected_ids)
+
+    source_rows = organizations.loc[
+        organizations["ror_id"].isin(expected_ids), draft.columns
+    ].sort_values("ror_id").reset_index(drop=True)
+    draft_rows = draft.sort_values("ror_id").reset_index(drop=True)
+    pd.testing.assert_frame_equal(source_rows, draft_rows, check_dtype=False)
+
+    print("=== UNIVERSITY REVIEW AUDIT ===")
+    print("All organizations:", len(organizations))
+    print("Review status counts:\n", counts.to_string())
+    print("Accepted draft agrees with source data: PASSED")
+    print("Policy decisions are not finalized by this audit")
+    print("No files modified")
+    return counts
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--organizations", type=Path, default=Path(
+        "data/interim/ror_egyptian_organizations.csv"))
+    parser.add_argument("--review", type=Path, default=Path(
+        "reports/ror_university_review_round20.csv"))
+    parser.add_argument("--accepted-draft", type=Path, default=Path(
+        "data/interim/ror_universities_draft_round17.csv"))
+    args = parser.parse_args()
+    audit(args.organizations, args.review, args.accepted_draft)
+
+
+if __name__ == "__main__":
+    main()

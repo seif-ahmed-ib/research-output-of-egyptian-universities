@@ -1,0 +1,2 @@
+﻿file,source_url,retrieved_at_utc,sha256,rows,notes
+data/raw/ror/v2.16-2026-11-19-ror-data.zip,https://zenodo.org/records/24378467,2026-11-29T15:48:14+00:00,40bdfe53bcf8c5216ce9f1af35ab07b4851aa6083738654ac6c570834f98136b,152297,"ROR v2.16; snapshot dated 2026-11-19; Egyptian organizations extracted: 293; retrieved_at_utc is estimated using local file modification time, not verified HTTP retrieval time."
