@@ -1,0 +1,10 @@
+# Proposed section for the shared config.yaml (owner: M6). Key names are an assumption;
+# align them with the real file and, if they differ, change only src/scraper_config.py.
+wikipedia:
+  url: https://en.wikipedia.org/wiki/List_of_universities_in_Egypt
+  robots_url: https://en.wikipedia.org/robots.txt
+  timeout_seconds: 30
+  delay_seconds: 1.0      # floor is 1.0 (course rule); longer values are respected
+  max_attempts: 3
+  backoff_seconds: 5.0
+# The contact email is NOT stored here: set WIKIPEDIA_CONTACT_EMAIL in the shell.
