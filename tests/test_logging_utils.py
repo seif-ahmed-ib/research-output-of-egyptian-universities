@@ -184,3 +184,63 @@ def test_logger_name():
     logger = get_logger("cleaning")
 
     assert logger.name == f"{LOGGER_NAME}.cleaning"
+
+
+
+def test_failed_logging_setup_preserves_existing_handlers(logging_config, monkeypatch):
+    config_file, log_file = logging_config
+    logger = setup_logging(config_file)
+    old_handlers = tuple(logger.handlers)
+    old_level = logger.level
+    old_propagate = logger.propagate
+
+    def fail_file_handler(*args, **kwargs):
+        raise OSError("Simulated file handler failure")
+
+    config = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    config["logging"]["level"] = "DEBUG"
+    config_file.write_text(yaml.safe_dump(config), encoding="utf-8")
+    monkeypatch.setattr(logging, "FileHandler", fail_file_handler)
+
+    with pytest.raises(OSError, match="Simulated file handler failure"):
+        setup_logging(config_file)
+
+    assert tuple(logger.handlers) == old_handlers
+    assert logger.level == old_level
+    assert logger.propagate == old_propagate
+    get_logger("test").info("Logging still operational")
+    assert "Logging still operational" in log_file.read_text(encoding="utf-8")
+
+
+
+@pytest.mark.parametrize("field,value", [("level", None), ("level", 20), ("timezone", None), ("timezone", 123), ("file", "")])
+def test_invalid_logging_setting_types(logging_config, field, value):
+    config_file, _ = logging_config
+    config = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    config["logging"][field] = value
+    config_file.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=field):
+        setup_logging(config_file)
+
+
+def test_logging_remains_operational_when_old_handler_close_fails(logging_config, monkeypatch):
+    config_file, log_file = logging_config
+    logger = setup_logging(config_file)
+    old_console, old_file = logger.handlers
+    close_console = old_console.close
+
+    def fail_after_close():
+        close_console()
+        raise OSError("Simulated old handler retirement failure")
+
+    monkeypatch.setattr(old_console, "close", fail_after_close)
+    with pytest.raises(OSError, match="retirement failure"):
+        setup_logging(config_file)
+
+    assert len(logger.handlers) == 2
+    assert old_console not in logger.handlers
+    assert old_file not in logger.handlers
+    assert old_file.stream is None
+    get_logger("test").info("Replacement handlers are operational")
+    assert log_file.read_text(encoding="utf-8").count("Replacement handlers are operational") == 1

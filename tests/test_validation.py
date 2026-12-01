@@ -36,7 +36,7 @@ def valid_datasets():
         "date_precision": ["year", "month", "day"],
         "work_type": ["article", "article", "article"],
         "abstract": ["Test abstract", None, "Sample abstract"],
-        "citation_count": [10, 5, None],
+        "citation_count": pd.array([10, 5, None], dtype="Int64"),
         "source_presence": [
             "both",
             "openalex_only",
@@ -193,6 +193,7 @@ def test_validation_report_success(tmp_path, valid_datasets, config):
         results,
         output_path=str(report_path),
         dataset_mode="synthetic",
+        official_reports_dir=tmp_path / "official",
     )
 
     assert report_path.exists()
@@ -226,6 +227,7 @@ def test_validation_report_failure(tmp_path, valid_datasets, config):
         results,
         output_path=str(report_path),
         dataset_mode="synthetic",
+        official_reports_dir=tmp_path / "official",
     )
 
     content = report_path.read_text(encoding="utf-8")
@@ -367,6 +369,7 @@ def test_reconciliation_report_creation(
     write_reconciliation_report(
         reconciliation_records,
         output_path=str(output_path),
+        dataset_mode="real",
     )
 
     assert output_path.exists()
@@ -1035,7 +1038,7 @@ def test_numpy_reconciliation_counts(tmp_path):
     path = tmp_path / "counts.csv"
     write_reconciliation_report([
         dict(dataset="openalex", stage="cleaning", metric="input", count=np.int64(10))
-    ], str(path))
+    ], str(path), official_reports_dir=tmp_path / "official")
     assert pd.read_csv(path)["count"].tolist() == [10]
 
 
@@ -1147,5 +1150,265 @@ def test_invalid_publication_date_consistency(
 
     result = check_publication_date(works)
 
+    assert not result.passed
+    assert result.failing_rows == 1
+
+@pytest.mark.parametrize(
+    "passed,failing_rows",
+    [
+        (True, 15),
+        ("false", 0),
+        (True, -1),
+        (True, "0"),
+        (True, False),
+    ],
+)
+def test_publication_gate_rejects_malformed_results(
+    config,
+    passed,
+    failing_rows,
+):
+    from src.validation import (
+        ValidationResult,
+        publication_gate,
+    )
+
+    required = {f"check_{i}" for i in range(8)}
+
+    results = [
+        ValidationResult(name, True, 0, "ok")
+        for name in sorted(required)
+    ]
+
+    results[0] = ValidationResult(
+        results[0].name,
+        passed,
+        failing_rows,
+        "Malformed validation evidence",
+    )
+
+    allowed, reasons = publication_gate(
+        results,
+        config,
+        "real",
+        required,
+    )
+
+    assert not allowed
+    assert reasons
+
+
+def test_synthetic_report_preserves_official_report(tmp_path, monkeypatch):
+    from src.validation import ValidationResult, write_validation_report
+
+    monkeypatch.chdir(tmp_path)
+    official = tmp_path / "reports" / "validation_report.md"
+    official.parent.mkdir()
+    official.write_text("Official report", encoding="utf-8")
+    results = [ValidationResult("example", True, 0, "ok")]
+
+    write_validation_report(results)
+
+    safe_report = tmp_path / "demo" / "synthetic_reports" / "validation_report.md"
+    assert "Synthetic test data only" in safe_report.read_text(encoding="utf-8")
+    assert official.read_text(encoding="utf-8") == "Official report"
+
+
+
+@pytest.mark.parametrize("mode", ["validation", "reconciliation"])
+def test_synthetic_reports_block_custom_official_path(tmp_path, mode):
+    from src.validation import ValidationResult, write_validation_report, write_reconciliation_report
+
+    official_dir = tmp_path / "custom_reports"
+    official_dir.mkdir()
+    filename = "validation_report.md" if mode == "validation" else "row_count_reconciliation.csv"
+    target = official_dir / filename
+    target.write_text("Official content", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Synthetic reports"):
+        if mode == "validation":
+            write_validation_report(
+                [ValidationResult("example", True, 0, "ok")],
+                output_path=str(target),
+                dataset_mode="synthetic",
+                official_reports_dir=official_dir,
+            )
+        else:
+            write_reconciliation_report(
+                [{"dataset": "openalex", "stage": "cleaning", "metric": "input_count", "count": 10}],
+                output_path=str(target),
+                dataset_mode="synthetic",
+                official_reports_dir=official_dir,
+            )
+
+    assert target.read_text(encoding="utf-8") == "Official content"
+
+
+
+@pytest.mark.parametrize("scenario", ["numeric_work_id", "invalid_founding_year"])
+def test_core_rejects_invalid_handoff_types(valid_datasets, config, scenario):
+    works, universities, links = valid_datasets
+
+    if scenario == "numeric_work_id":
+        mapping = {value: i + 1 for i, value in enumerate(works["work_id"])}
+        works["work_id"] = works["work_id"].map(mapping)
+        links["work_id"] = links["work_id"].map(mapping)
+    else:
+        universities["founding_year"] = universities["founding_year"].astype(object)
+        universities.loc[0, "founding_year"] = "unknown"
+
+    expected = (
+        {"valid_work_id_type": len(works), "valid_link_work_id_type": len(links)}
+        if scenario == "numeric_work_id"
+        else {"valid_founding_year": 1}
+    )
+    checks = {result.name: result for result in run_validation(works, universities, links, config)}
+    for name, count in expected.items():
+        assert not checks[name].passed
+        assert checks[name].failing_rows == count
+
+
+
+def test_publication_year_floor_cannot_be_lowered(config):
+    from src.validation import _publication_year_bounds
+
+    config["validation"]["min_publication_year"] = 1900
+    minimum, maximum = _publication_year_bounds(config)
+
+    assert minimum == 1950
+    assert maximum >= minimum
+
+
+
+@pytest.mark.parametrize("section,key,value", [("validation", "min_publication_year", "1950"), ("validation", "min_publication_year", True), ("collection", "start_year", 2000.5), ("collection", "end_year", "2025"), ("collection", "end_year", False)])
+def test_invalid_year_configuration(config, section, key, value):
+    from src.validation import _publication_year_bounds
+
+    config[section][key] = value
+    with pytest.raises(ValueError, match=key):
+        _publication_year_bounds(config)
+
+
+
+@pytest.mark.parametrize("work_types", ["article", [], [123], [" "]])
+def test_direct_validation_rejects_invalid_work_types(valid_datasets, config, work_types):
+    config["collection"]["work_types"] = work_types
+    with pytest.raises(ValueError, match="work_types"):
+        run_validation(*valid_datasets, config)
+
+
+
+def test_nullable_founding_year_is_accepted(valid_datasets, config):
+    works, universities, links = valid_datasets
+    universities["founding_year"] = universities["founding_year"].astype("Int64")
+    universities.loc[0, "founding_year"] = pd.NA
+    results = run_validation(works, universities, links, config)
+    result = next(r for r in results if r.name == "valid_founding_year")
+    assert result.passed
+    assert result.failing_rows == 0
+
+
+@pytest.mark.parametrize("writer_name,filename,payload", [
+    ("write_validation_report", "validation_report.md", "validation"),
+    ("write_reconciliation_report", "row_count_reconciliation.csv", "reconciliation"),
+])
+def test_synthetic_writer_requires_context_for_explicit_path(
+    tmp_path, writer_name, filename, payload, reconciliation_records
+):
+    from src import validation
+
+    writer = getattr(validation, writer_name)
+    records = (
+        [validation.ValidationResult("example", True, 0, "ok")]
+        if payload == "validation"
+        else reconciliation_records
+    )
+    target = tmp_path / "custom_official" / filename
+    target.parent.mkdir()
+    target.write_text("Official content", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="official_reports_dir"):
+        writer(records, output_path=target)
+
+    assert target.read_text(encoding="utf-8") == "Official content"
+
+
+def test_default_synthetic_reconciliation_report(tmp_path, monkeypatch, reconciliation_records):
+    from src.validation import write_reconciliation_report
+
+    monkeypatch.chdir(tmp_path)
+    target = tmp_path / "demo" / "synthetic_reports" / "row_count_reconciliation.csv"
+    write_reconciliation_report(reconciliation_records)
+    assert pd.read_csv(target)["count"].tolist() == [1000, 800, 200]
+
+
+@pytest.mark.parametrize("table,column,value,check", [
+    (0, "title", 23, "valid_title_type"),
+    (0, "abstract", False, "valid_abstract_type"),
+    (0, "work_type", 7, "valid_work_type_type"),
+    (0, "doi", 45, "valid_doi_type"),
+    (0, "publication_date", 2020, "valid_publication_date_type"),
+    (0, "publication_year", "2020", "valid_publication_year_type"),
+    (0, "citation_count", 10.0, "valid_citation_count_type"),
+    (1, "name_ar", 12, "valid_name_ar_type"),
+    (1, "name_en", 12, "valid_name_en_type"),
+    (1, "founding_year", "1908.0", "valid_founding_year"),
+    (1, "founding_year", 1908.0, "valid_founding_year"),
+    (1, "founding_year", True, "valid_founding_year"),
+])
+def test_candidate_rejects_invalid_scalar_types(valid_datasets, config, table, column, value, check):
+    frame = valid_datasets[table]
+    frame[column] = frame[column].astype(object)
+    frame.loc[0, column] = value
+    checks = {result.name: result for result in run_validation(*valid_datasets, config)}
+    assert not checks[check].passed
+    assert checks[check].failing_rows == 1
+
+
+def test_nullable_candidate_text_stays_nullable_with_work_types(valid_datasets, config):
+    works, universities, links = valid_datasets
+    config["collection"]["work_types"] = ["article"]
+    works.loc[0, ["doi", "title", "publication_date", "abstract", "work_type"]] = None
+    universities.loc[0, "name_ar"] = None
+
+    assert all(result.passed for result in run_validation(works, universities, links, config))
+
+
+@pytest.mark.parametrize("section,value,field", [
+    ("collection", None, "collection"),
+    ("collection", [], "collection"),
+    ("validation", [], "validation"),
+    ("collection", {"end_year": 9999}, "end_year"),
+    ("collection", {"start_year": 0}, "start_year"),
+    ("collection", {"start_year": 1949}, "start_year"),
+    ("collection", {"start_year": 2000, "end_year": 1999}, "year range"),
+    ("collection", {"crossref_strategy": True}, "crossref_strategy"),
+])
+def test_direct_validators_reject_invalid_configuration(
+    valid_datasets, additional_datasets, config, section, value, field
+):
+    from src.validation import validate_additional_datasets
+
+    config[section] = value
+    with pytest.raises(ValueError, match=field):
+        run_validation(*valid_datasets, config)
+    with pytest.raises(ValueError, match=field):
+        validate_additional_datasets(additional_datasets, *valid_datasets[:2], config)
+
+
+@pytest.mark.parametrize("table,column,value", [
+    ("work_topic", "topic", 23),
+    ("university_top_terms", "term", True),
+    ("university_yearly_stats", "publication_year", "2020"),
+    ("country_collaboration_stats", "works", 1.0),
+])
+def test_additional_candidate_scalar_types(additional_datasets, valid_datasets, config, table, column, value):
+    from src.validation import validate_additional_datasets
+
+    frame = additional_datasets[table]
+    frame[column] = frame[column].astype(object)
+    frame.loc[0, column] = value
+    results = validate_additional_datasets(additional_datasets, *valid_datasets[:2], config)
+    result = next(result for result in results if result.name == f"{table}_valid_scalar_types")
     assert not result.passed
     assert result.failing_rows == 1

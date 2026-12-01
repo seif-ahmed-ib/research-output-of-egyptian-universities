@@ -229,12 +229,25 @@ def verify_raw_data(config, project_root=None):
             f"Manifest not found: {manifest_path}"
         )
 
-    manifest = pd.read_csv(
-        manifest_path,
-        encoding="utf-8",
-        dtype=str,
-        keep_default_na=False,
-    )
+    import csv
+
+    with manifest_path.open(encoding="utf-8-sig", newline="") as handle:
+        # Start both parsers at the same record, including when a preface is blank.
+        while True:
+            header_start = handle.tell()
+            line = handle.readline()
+            if not line:
+                raise ValueError("Manifest header cannot be empty")
+            if line.strip():
+                break
+
+        handle.seek(header_start)
+        header = next(csv.reader(handle))
+        if len(header) != len(set(header)):
+            raise ValueError("Duplicate manifest headers")
+
+        handle.seek(header_start)
+        manifest = pd.read_csv(handle, dtype=str, keep_default_na=False)
 
     results = check_manifest_integrity(
         manifest, str(root)
@@ -282,6 +295,10 @@ SAMPLE_OUTPUT_DIR = PROJECT_ROOT / "demo" / "sample_collection"
 def validate_mode_config(config, mode, sample_size=None):
     """Validate configuration requirements for the execution mode."""
 
+    from src.validation import validate_collection_config
+
+    validate_collection_config(config)
+
     if mode == "offline":
         if sample_size is not None:
             raise ValueError(
@@ -292,7 +309,10 @@ def validate_mode_config(config, mode, sample_size=None):
     if mode != "online":
         raise ValueError("Invalid execution mode")
 
-    email = config["api"].get("contact_email")
+    api = config.get("api")
+    if not isinstance(api, dict):
+        raise ValueError("api configuration must be a mapping")
+    email = api.get("contact_email")
 
     if not isinstance(email, str) or not email.strip():
         raise ValueError(
@@ -318,11 +338,6 @@ def validate_mode_config(config, mode, sample_size=None):
         raise ValueError(
             "Missing collection settings: "
             + ", ".join(missing)
-        )
-
-    if collection["start_year"] > collection["end_year"]:
-        raise ValueError(
-            "Invalid collection year range"
         )
 
 
@@ -395,6 +410,24 @@ def get_required_core_checks(config):
 
     required = set(CORE_REQUIRED_CHECKS)
 
+    required.update({
+        "valid_work_id_type",
+        "valid_university_id_type",
+        "valid_ror_id_type",
+        "valid_link_work_id_type",
+        "valid_link_university_id_type",
+        "valid_founding_year",
+        "valid_doi_type",
+        "valid_title_type",
+        "valid_publication_date_type",
+        "valid_publication_year_type",
+        "valid_work_type_type",
+        "valid_abstract_type",
+        "valid_citation_count_type",
+        "valid_name_ar_type",
+        "valid_name_en_type",
+    })
+
     if config["collection"].get("work_types") is not None:
         required.add("valid_work_types")
 
@@ -422,17 +455,20 @@ def validate_core_datasets(
 
 ADDITIONAL_REQUIRED_CHECKS = frozenset({
     "work_country_schema",
+    "work_country_valid_scalar_types",
     "work_country_required_values",
     "work_country_unique_keys",
     "work_country_work_fk",
     "work_country_valid_countries",
 
     "work_topic_schema",
+    "work_topic_valid_scalar_types",
     "work_topic_required_values",
     "work_topic_unique_keys",
     "work_topic_work_fk",
 
     "university_yearly_stats_schema",
+    "university_yearly_stats_valid_scalar_types",
     "university_yearly_stats_required_values",
     "university_yearly_stats_unique_keys",
     "university_yearly_stats_university_fk",
@@ -440,18 +476,21 @@ ADDITIONAL_REQUIRED_CHECKS = frozenset({
     "university_yearly_stats_valid_years",
 
     "country_collaboration_stats_schema",
+    "country_collaboration_stats_valid_scalar_types",
     "country_collaboration_stats_required_values",
     "country_collaboration_stats_unique_keys",
     "country_collaboration_stats_valid_countries",
     "country_collaboration_stats_valid_counts",
 
     "university_group_stats_schema",
+    "university_group_stats_valid_scalar_types",
     "university_group_stats_required_values",
     "university_group_stats_unique_keys",
     "university_group_stats_valid_counts",
     "university_group_stats_valid_groups",
 
     "university_top_terms_schema",
+    "university_top_terms_valid_scalar_types",
     "university_top_terms_required_values",
     "university_top_terms_unique_keys",
     "university_top_terms_university_fk",
@@ -500,6 +539,9 @@ def validate_candidate_datasets(
     return results
 
 
+REQUIRED_CLEANING_SOURCES = frozenset({"openalex", "crossref"})
+
+
 def reconcile_cleaning_counts(source_counts):
     """Validate and prepare per-source cleaning metrics."""
 
@@ -507,6 +549,13 @@ def reconcile_cleaning_counts(source_counts):
 
     if not source_counts:
         raise ValueError("Cleaning counts cannot be empty")
+
+    missing_sources = REQUIRED_CLEANING_SOURCES - set(source_counts)
+    if missing_sources:
+        raise ValueError(
+            "Missing required cleaning sources: "
+            + ", ".join(sorted(missing_sources))
+        )
 
     results = []
     records = []
@@ -548,15 +597,15 @@ def generate_validation_reports(
     reconciliation_records,
     output_dir,
     dataset_mode,
+    config=None,
 ):
     """Generate validation and reconciliation reports."""
 
     from src.validation import (
+        _resolve_report_path,
         write_validation_report,
         write_reconciliation_report,
     )
-
-    output_dir = Path(output_dir).resolve()
 
     if dataset_mode not in {"real", "synthetic"}:
         raise ValueError("Invalid dataset mode")
@@ -564,32 +613,34 @@ def generate_validation_reports(
     if not results or not reconciliation_records:
         raise ValueError("Incomplete validation report inputs")
 
-    if dataset_mode == "synthetic":
-        reports_dir = (PROJECT_ROOT / "reports").resolve()
+    reports_dir = None
+    if config is not None:
+        paths = config.get("paths") if isinstance(config, dict) else None
+        reports_setting = paths.get("reports") if isinstance(paths, dict) else None
+        if not isinstance(reports_setting, (str, Path)) or not str(reports_setting).strip():
+            raise ValueError("paths.reports must identify the official reports directory")
+        reports_dir = PROJECT_ROOT / reports_setting
 
-        if (
-            output_dir == reports_dir
-            or reports_dir in output_dir.parents
-        ):
-            raise ValueError(
-                "Synthetic reports must not overwrite official reports"
-            )
-
-    validation_path = output_dir / "validation_report.md"
-
-    reconciliation_path = (
-        output_dir / "row_count_reconciliation.csv"
-    )
+    names = ("validation_report.md", "row_count_reconciliation.csv")
+    destinations = [
+        None if output_dir is None else Path(output_dir) / name for name in names
+    ]
+    validation_path, reconciliation_path = [
+        _resolve_report_path(destination, dataset_mode, name, reports_dir)
+        for destination, name in zip(destinations, names)
+    ]
 
     write_validation_report(
         results,
-        output_path=str(validation_path),
+        output_path=destinations[0],
         dataset_mode=dataset_mode,
+        official_reports_dir=reports_dir,
     )
-
     write_reconciliation_report(
         reconciliation_records,
-        output_path=str(reconciliation_path),
+        output_path=destinations[1],
+        dataset_mode=dataset_mode,
+        official_reports_dir=reports_dir,
     )
 
     return validation_path, reconciliation_path
@@ -608,6 +659,7 @@ def get_required_validation_checks(config):
     return (
         get_required_dataset_checks(config)
         | CONSISTENCY_REQUIRED_CHECKS
+        | {f"{source}_cleaning_reconciliation" for source in REQUIRED_CLEANING_SOURCES}
     )
 
 
