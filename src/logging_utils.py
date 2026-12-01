@@ -20,7 +20,15 @@ def setup_logging(
     with Path(config_path).open("r", encoding="utf-8") as file:
         config = yaml.safe_load(file)
 
+    if not isinstance(config, dict) or not isinstance(config.get("logging"), dict):
+        raise ValueError("Invalid logging configuration")
+
     settings = config["logging"]
+
+    for field in ("level", "timezone", "file"):
+        value = settings.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"logging.{field} must be a non-empty string")
 
     level_name = settings["level"].upper()
     level = getattr(logging, level_name, None)
@@ -35,14 +43,6 @@ def setup_logging(
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
     logger = logging.getLogger(LOGGER_NAME)
-    logger.setLevel(level)
-    logger.propagate = False
-
-    # Remove existing handlers to prevent duplicate messages.
-    for handler in logger.handlers[:]:
-        logger.removeHandler(handler)
-        handler.close()
-
     formatter = logging.Formatter(
         fmt="%(asctime)s UTC | %(levelname)s | %(name)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
@@ -55,17 +55,41 @@ def setup_logging(
     console_handler.setFormatter(formatter)
 
     # Save logs to a UTF-8 file.
-    file_handler = logging.FileHandler(
-        log_path,
-        mode="a",
-        encoding="utf-8",
-    )
-    file_handler.setLevel(level)
-    file_handler.setFormatter(formatter)
+    file_handler = None
+    try:
+        file_handler = logging.FileHandler(
+            log_path,
+            mode="a",
+            encoding="utf-8",
+        )
+        file_handler.setLevel(level)
+        file_handler.setFormatter(formatter)
+    except Exception:
+        console_handler.close()
+        if file_handler is not None:
+            file_handler.close()
+        raise
+
+    # Replace existing handlers only after successful preparation.
+    old_handlers = logger.handlers[:]
+    logger.setLevel(level)
+    logger.propagate = False
 
     logger.addHandler(console_handler)
     logger.addHandler(file_handler)
+    for handler in old_handlers:
+        logger.removeHandler(handler)
 
+    retirement_error = None
+    for handler in old_handlers:
+        try:
+            handler.close()
+        except Exception as exc:
+            if retirement_error is None:
+                retirement_error = exc
+
+    if retirement_error is not None:
+        raise retirement_error
     return logger
 
 

@@ -386,11 +386,13 @@ def check_publication_date(
         index=False,
         name=None,
     ):
-        if pd.isna(precision) or precision not in patterns:
+        if not isinstance(precision, str) or precision not in patterns:
             failing_rows += 1
             continue
 
-        if pd.isna(date_value) or not str(date_value).strip():
+        if pd.api.types.is_scalar(date_value) and (
+            pd.isna(date_value) or isinstance(date_value, str) and not date_value.strip()
+        ):
             if not nullable:
                 failing_rows += 1
             continue
@@ -464,15 +466,42 @@ def check_column_equality(
 
 
 
+def _config_section(config, name, *, optional=False):
+    if not isinstance(config, dict):
+        raise ValueError("Configuration must be a mapping")
+    section = config.get(name, {} if optional else None)
+    if not isinstance(section, dict):
+        raise ValueError(f"{name} configuration must be a mapping")
+    return section
+
+
 def _publication_year_bounds(config: dict) -> tuple[int, int]:
     """Apply the configured collection window within the course bounds."""
-    minimum = config["validation"]["min_publication_year"]
-    maximum = datetime.now(timezone.utc).year
-    collection = config.get("collection", {})
-    if collection.get("start_year") is not None:
-        minimum = max(minimum, collection["start_year"])
-    if collection.get("end_year") is not None:
-        maximum = min(maximum, collection["end_year"])
+    collection = _config_section(config, "collection", optional=True)
+    validation = _config_section(config, "validation")
+    current_year = datetime.now(timezone.utc).year
+    minimum_year = validation.get("min_publication_year")
+    start_year = collection.get("start_year")
+    end_year = collection.get("end_year")
+
+    for key, value in (
+        ("min_publication_year", minimum_year),
+        ("start_year", start_year),
+        ("end_year", end_year),
+    ):
+        if value is None and key != "min_publication_year":
+            continue
+        if not isinstance(value, Integral) or isinstance(value, bool):
+            raise ValueError(f"{key} must be an integer")
+        lower_bound = 1 if key == "min_publication_year" else 1950
+        if not lower_bound <= value <= current_year:
+            raise ValueError(f"{key} must be between {lower_bound} and {current_year}")
+
+    if start_year is not None and end_year is not None and start_year > end_year:
+        raise ValueError("Invalid collection year range")
+
+    minimum = max(1950, minimum_year, start_year or 1950)
+    maximum = current_year if end_year is None else end_year
     if minimum > maximum:
         raise ValueError("Invalid publication year range")
     return minimum, maximum
@@ -498,6 +527,63 @@ def check_provenance_json(df, column, container, name):
     )
 
 
+def check_string_values(df, column, name, nullable=False):
+    """Validate non-empty string values with explicit nullability."""
+    schema = check_required_columns(df, [column], name, log_success=False)
+    if not schema.passed:
+        return schema
+
+    invalid = _invalid_scalar_type(df[column], str, nullable=nullable)
+    return _build_result(
+        name=name,
+        failing_rows=int(invalid.sum()),
+        reason=f"{column} must contain valid string values",
+    )
+
+
+def _invalid_scalar_type(series, expected_type, *, nullable=False):
+    missing = _missing_mask(series) if expected_type is str else series.isna()
+    valid_type = series.map(
+        lambda value: isinstance(value, expected_type)
+        and (expected_type is not Integral or not isinstance(value, bool))
+    ).astype(bool)
+    return (~valid_type & ~missing) if nullable else (~valid_type | missing)
+
+
+def validate_work_types_config(config):
+    """Validate configured work types without assuming final collection scope."""
+    work_types = _config_section(config, "collection", optional=True).get("work_types")
+    if work_types is not None and (
+        not isinstance(work_types, list)
+        or not work_types
+        or any(not isinstance(value, str) or not value.strip() for value in work_types)
+    ):
+        raise ValueError("collection.work_types must be a non-empty list of strings or null")
+    return work_types
+
+
+def validate_collection_config(config):
+    """Validate shared collection settings without requiring unresolved values."""
+    bounds = _publication_year_bounds(config)
+    work_types = validate_work_types_config(config)
+    strategy = _config_section(config, "collection", optional=True).get("crossref_strategy")
+    if strategy is not None and (not isinstance(strategy, str) or not strategy.strip()):
+        raise ValueError("collection.crossref_strategy must be a non-empty string or null")
+    return bounds, work_types
+
+
+def _check_integer_type(df, column, name, *, nullable=False, non_negative=False):
+    schema = check_required_columns(df, [column], name, log_success=False)
+    if not schema.passed:
+        return schema
+
+    values = df[column]
+    invalid = _invalid_scalar_type(values, Integral, nullable=nullable)
+    if non_negative:
+        invalid |= values.map(lambda value: isinstance(value, Integral) and value < 0).astype(bool)
+    return _build_result(name, int(invalid.sum()), f"{column} must contain valid integers")
+
+
 def run_validation(
     works: pd.DataFrame,
     universities: pd.DataFrame,
@@ -510,7 +596,7 @@ def run_validation(
 
     results: list[ValidationResult] = []
 
-    min_year, max_year = _publication_year_bounds(config)
+    (min_year, max_year), work_types = validate_collection_config(config)
 
     works_columns = [
         "work_id",
@@ -622,10 +708,9 @@ def run_validation(
         ),
     ])
 
-    work_types = config.get("collection", {}).get("work_types")
     if work_types is not None:
         results.append(check_allowed_values(
-            works, "work_type", set(work_types), "valid_work_types"
+            works, "work_type", set(work_types), "valid_work_types", nullable=True
         ))
 
     # 3. Universities validation.
@@ -724,6 +809,26 @@ def run_validation(
         ),
     ])
 
+    # Validate handoff field types.
+    results.extend([
+        check_string_values(works, "work_id", "valid_work_id_type"),
+        check_string_values(universities, "university_id", "valid_university_id_type"),
+        check_string_values(universities, "ror_id", "valid_ror_id_type"),
+        check_string_values(work_university, "work_id", "valid_link_work_id_type"),
+        check_string_values(work_university, "university_id", "valid_link_university_id_type"),
+        check_string_values(works, "doi", "valid_doi_type", nullable=True),
+        check_string_values(works, "title", "valid_title_type", nullable=True),
+        check_string_values(works, "publication_date", "valid_publication_date_type", nullable=True),
+        _check_integer_type(works, "publication_year", "valid_publication_year_type"),
+        check_string_values(works, "work_type", "valid_work_type_type", nullable=True),
+        check_string_values(works, "abstract", "valid_abstract_type", nullable=True),
+        _check_integer_type(works, "citation_count", "valid_citation_count_type", nullable=True),
+        check_string_values(universities, "name_ar", "valid_name_ar_type", nullable=True),
+        check_string_values(universities, "name_en", "valid_name_en_type", nullable=True),
+        _check_integer_type(universities, "founding_year", "valid_founding_year",
+                            nullable=True, non_negative=True),
+    ])
+
     passed_count = sum(result.passed for result in results)
     failed_count = len(results) - passed_count
 
@@ -738,10 +843,46 @@ def run_validation(
 
 
 
+def _resolve_report_path(output_path, dataset_mode, filename, official_reports_dir=None):
+    """Resolve report destinations and protect official reports."""
+    from pathlib import Path
+
+    if dataset_mode not in {"synthetic", "real"}:
+        raise ValueError("Invalid dataset mode")
+
+    if dataset_mode == "synthetic" and output_path is not None and not official_reports_dir:
+        raise ValueError("An explicit synthetic destination requires official_reports_dir")
+
+    official_dir = Path(official_reports_dir or "reports").resolve()
+    protected_dirs = {
+        official_dir,
+        (Path.cwd() / "reports").resolve(),
+        (Path(__file__).resolve().parents[1] / "reports").resolve(),
+    }
+
+    if output_path is None:
+        output_path = (
+            Path("demo/synthetic_reports") / filename
+            if dataset_mode == "synthetic"
+            else official_dir / filename
+        )
+
+    path = Path(output_path).resolve()
+
+    if dataset_mode == "synthetic" and any(
+        path == directory or directory in path.parents
+        for directory in protected_dirs
+    ):
+        raise ValueError("Synthetic reports must not overwrite official reports")
+
+    return path
+
+
 def write_validation_report(
     results: list[ValidationResult],
-    output_path: str = "reports/validation_report.md",
+    output_path: str | None = None,
     dataset_mode: str = "synthetic",
+    official_reports_dir=None,
 ) -> None:
     """Write validation results to a Markdown report."""
 
@@ -753,7 +894,12 @@ def write_validation_report(
     if dataset_mode not in {"synthetic", "real"}:
         raise ValueError("Invalid dataset mode")
 
-    path = Path(output_path)
+    path = _resolve_report_path(
+        output_path,
+        dataset_mode,
+        "validation_report.md",
+        official_reports_dir,
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
 
     total = len(results)
@@ -846,10 +992,10 @@ def write_validation_report(
             "Not evidence of real research data quality.",
         ])
 
-    path.write_text(
-        "\n".join(lines) + "\n",
-        encoding="utf-8",
-    )
+    # The context-free default must never replace an existing report.
+    mode = "x" if dataset_mode == "synthetic" and output_path is None and not official_reports_dir else "w"
+    with path.open(mode, encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
 
     logger.info(
         "Validation report generated | checks=%d | failed=%d",
@@ -908,7 +1054,9 @@ def check_row_count_reconciliation(
 
 def write_reconciliation_report(
     records: list[dict],
-    output_path: str = "reports/row_count_reconciliation.csv",
+    output_path: str | None = None,
+    dataset_mode: str = "synthetic",
+    official_reports_dir=None,
 ) -> None:
     """Write row count reconciliation metrics to a CSV report."""
 
@@ -961,14 +1109,16 @@ def write_reconciliation_report(
     if report.duplicated(subset=key_columns).any():
         raise ValueError("Duplicate reconciliation metrics")
 
-    path = Path(output_path)
+    path = _resolve_report_path(
+        output_path,
+        dataset_mode,
+        "row_count_reconciliation.csv",
+        official_reports_dir,
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    report.to_csv(
-        path,
-        index=False,
-        encoding="utf-8",
-    )
+    mode = "x" if dataset_mode == "synthetic" and output_path is None and not official_reports_dir else "w"
+    report.to_csv(path, index=False, encoding="utf-8", mode=mode)
 
     logger.info(
         "Reconciliation report generated | metrics=%d",
@@ -1198,6 +1348,8 @@ def check_manifest_integrity(
             or not file_path.is_relative_to(root)
             or file_path == raw_root
             or file_path == manifest_path
+            or relative_path.name.lower() == ".gitkeep"
+            or file_path.name.lower() == ".gitkeep"
         ):
             invalid_paths += 1
             continue
@@ -1322,6 +1474,7 @@ def validate_additional_datasets(
     config: dict,
 ) -> list[ValidationResult]:
     """Validate additional relationship and statistical datasets."""
+    (min_year, max_year), _ = validate_collection_config(config)
 
     schemas = {
         "work_country": ["work_id", "country_code"],
@@ -1384,6 +1537,16 @@ def validate_additional_datasets(
             ),
         ])
 
+        invalid_types = pd.Series(False, index=df.index)
+        for column in columns:
+            expected_type = Integral if column in {"publication_year", "works", "frequency"} else str
+            invalid_types |= _invalid_scalar_type(df[column], expected_type)
+        results.append(_build_result(
+            f"{table}_valid_scalar_types",
+            int(invalid_types.sum()),
+            "Handoff columns must contain their declared string or integer types",
+        ))
+
         if "work_id" in columns:
             results.append(
                 check_foreign_key(
@@ -1423,8 +1586,8 @@ def validate_additional_datasets(
             results.append(
                 check_publication_year(
                     df,
-                    min_year=_publication_year_bounds(config)[0],
-                    max_year=_publication_year_bounds(config)[1],
+                    min_year=min_year,
+                    max_year=max_year,
                     name=f"{table}_valid_years",
                 )
             )
@@ -1520,8 +1683,28 @@ def publication_gate(
     The pipeline must supply its required check names independently of results.
     minimum_checks counts executed checks, not distinct rule types.
     """
+    from numbers import Integral
+
     reasons = []
     policy = config["validation"]
+
+    # Reject malformed validation evidence before
+    # evaluating publication authorization.
+    for result in results:
+        if (
+            not isinstance(result, ValidationResult)
+            or not isinstance(result.name, str)
+            or not result.name.strip()
+            or type(result.passed) is not bool
+            or type(result.critical) is not bool
+            or not isinstance(result.failing_rows, Integral)
+            or isinstance(result.failing_rows, bool)
+            or result.failing_rows < 0
+            or (result.passed and result.failing_rows != 0)
+        ):
+            return False, [
+                "Malformed validation evidence"
+            ]
     if dataset_mode != "real":
         reasons.append("Only real data may be published")
     names = {result.name for result in results}
