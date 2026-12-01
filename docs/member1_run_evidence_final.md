@@ -1,6 +1,6 @@
 # Member 1 — Verified execution evidence (Phase 1)
 
-> **CURRENT HANDOFF — ROUND 21 (2026-11-30):** 293 Egyptian ROR organizations; 72 accepted university candidates, 219 excluded, 2 institution-specific reviews and 1 separately documented unmatched university. The older figures below remain historical evidence. For the latest execution evidence, see `docs/member1_current_handoff_index.md`.
+> **CURRENT HANDOFF — V5 (2026-12-01):** Windows/Python 3.11 V5 combined suite passed 251 tests, pinned ROR SHA256 and offline regeneration passed, 72 accepted university candidates remain provisional. Sections 1–10 record earlier Round 20/21 checkpoints; current execution evidence is in section 11 and `docs/member1_v5_execution_evidence.md`.
 
 This is a **curated record of outputs supplied in `Windows PowerShell 5.docx` and in the conversation**, not the complete PowerShell transcript. It captures successful runs and omits exploratory failures. Nothing here claims a new execution on the recipient's computer.
 
@@ -120,7 +120,7 @@ Accepted draft and raw references: PASSED (in the owner's earlier review checks)
 Five external-evidence addendum records created and validated
 ```
 
-These numbers are review status only, not finalized team approval of the inclusion policy. Five special cases remain unresolved.
+These historical Round 20 numbers are not the current disposition. Three cases were subsequently accepted in Round 21; two entity-specific questions remain open in V5.
 
 ## 7. Figures generated locally
 
@@ -134,7 +134,7 @@ Size (bytes): 43192
 PNG validation: PASSED
 ```
 
-The PNGs were created on the user's own computer and are **not bundled in the ZIP**. Both are expected to be present before staging their paths for Git.
+The PNGs were created from real ROR data and are **present in the reviewed uploaded Member 1 branch ZIP** under `reports/figures/`. No V5 rewrite is necessary while the underlying ROR values are unchanged.
 
 ## 8. Last observed test suite run
 
@@ -154,7 +154,7 @@ This pass count was observed **before** the package was created. It is not a pro
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Read `docs/member1_phase1_walkthrough.md` alongside `notebooks/member1_phase1_ror_lab_validated.ipynb` for explanations tied to the taught section concepts.
+Read `docs/member1_phase1_walkthrough_final.md` alongside `notebooks/member1_phase1_ror_lab_validated.ipynb` for explanations tied to the taught section concepts.
 
 
 ## 10. Round 21 latest execution evidence — supersedes older count summaries
@@ -191,3 +191,34 @@ mean that a Pull Request was merged or that the team approved the submission.
 The following documentation synchronization is an additional local change:
 updates to the source evaluation, history, notebook and corrected SCU link.
 It requires a new test run, review and subsequent Member 1-only commit/push.
+
+## 11. V5 — current merged-branch execution results (2026-12-01)
+
+Earlier 160 and 163 tests and Round 20's 69/5 counts are **historical**.
+After merging Member 6 `main` at `7fe1b76` on the Member 1 branch:
+
+```text
+Local main integration commit: 9ec3ee0
+Combined tests before V5: 236 passed
+Combined tests after V5: 251 passed
+pip check: No broken requirements found
+ROR archive version: v2.16 (2026-11-19)
+ROR SHA256: 40bdfe53bcf8c5216ce9f1af35ab07b4851aa6083738654ac6c570834f98136b
+Snapshot integrity: PASSED
+Egyptian extraction replay: 293 rows / 10 columns; PASSED
+University review: 72 accepted, 219 excluded, 2 needs_review
+Unmatched separate institution: Hurghada University (1)
+Staged verified report: PASSED; 11 manifest checks
+Fresh offline regeneration: PASSED; 293 / 72
+Safe repeat-run (--verify-existing): PASSED
+Real ROR reusable profile: PASSED; 293 rows
+Synthetic same-source OpenAlex before/after: PASSED; fixture only
+V5 acceptance evidence: VERIFIED
+```
+
+The exact terminal results and run-time provenance are in
+`docs/member1_v5_execution_evidence.md`. The correction-by-ID explanations,
+API signatures for M2/M3, and reproduction commands are in
+`docs/member1_v5_final_handoff.md`. ROR facts are real; future-source
+examples are explicitly synthetic. **This does not claim that the V5
+corrections were pushed or merged into `main`.**

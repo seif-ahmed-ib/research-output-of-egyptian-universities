@@ -48,7 +48,7 @@ def profile(csv_path: Path):
             invalid_refs += 1
 
     both_missing = int((df["name_ar"].isna() & df["name_en"].isna()).sum())
-    missing_json = int(arrays["invalid_json_array"].sum())
+    missing_json = int(arrays["invalid_json_array"].sum() + arrays["missing"].sum())
 
     print("=== ROR DATA QUALITY PROFILE ===")
     print("Dataset structure:", structure["summary"])
@@ -60,11 +60,13 @@ def profile(csv_path: Path):
     print("Invalid raw refs:", invalid_refs)
     print("Mismatched source IDs:", mismatched_refs)
 
-    assert structure["summary"]["missing_key_count"] == 0
-    assert structure["summary"]["duplicate_key_count"] == 0
-    assert structure["summary"]["duplicate_rows"] == 0
-    assert df["country_code"].eq("EG").all()
-    assert bad_ids == missing_json == invalid_refs == mismatched_refs == 0
+    if any(structure["summary"][item] for item in
+           ("missing_key_count", "duplicate_key_count", "duplicate_rows")):
+        raise ValueError("Missing or duplicate ROR records")
+    if df["country_code"].isna().any() or not df["country_code"].eq("EG").fillna(False).all():
+        raise ValueError("Egyptian ROR data contains missing/non-EG country code")
+    if any((bad_ids, missing_json, invalid_refs, mismatched_refs)):
+        raise ValueError("Invalid ROR IDs, required JSON arrays, or raw references")
     print("\nStructural checks: PASSED; missing names are not fabricated")
     print("No files modified")
     return df, structure, missingness, arrays, types

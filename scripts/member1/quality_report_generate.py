@@ -39,9 +39,12 @@ def md_table(headers, rows):
 def build_report(raw=RAW, interim=INTERIM, review_path=REVIEW):
     df = pd.read_csv(interim, dtype="string")
     review = pd.read_csv(review_path, dtype="string")
-    assert df["ror_id"].is_unique and review["ror_id"].is_unique
-    assert set(df["ror_id"]) == set(review["ror_id"])
-    assert review["review_status"].isin({"accepted", "excluded", "needs_review"}).all()
+    if not df["ror_id"].is_unique or not review["ror_id"].is_unique:
+        raise ValueError("Duplicate ROR review IDs")
+    if set(df["ror_id"]) != set(review["ror_id"]):
+        raise ValueError("Review does not cover Egyptian ROR dataset")
+    if review["review_status"].isna().any() or not review["review_status"].isin({"accepted", "excluded", "needs_review"}).all():
+        raise ValueError("Invalid university review status")
 
     structure = profile_dataset_structure(df, key_column="ror_id")["summary"]
     missing = profile_columns(df)
@@ -57,8 +60,10 @@ def build_report(raw=RAW, interim=INTERIM, review_path=REVIEW):
     ]):
         raise ValueError("Unresolved duplicate/missing key issue")
 
-    if int(arrays["invalid_json_array"].sum()) != 0:
-        raise ValueError("Invalid nested JSON arrays need review")
+    if int(arrays["invalid_json_array"].sum() + arrays["missing"].sum()) != 0:
+        raise ValueError("Missing or invalid required JSON arrays need review")
+    if df["country_code"].isna().any() or not df["country_code"].eq("EG").fillna(False).all():
+        raise ValueError("Missing or non-EG country codes")
 
     missing_rows = [
         (row.column, int(row.missing_count), f"{row.missing_pct:.2f}%")

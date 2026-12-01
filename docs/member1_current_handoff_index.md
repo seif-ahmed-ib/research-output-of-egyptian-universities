@@ -1,11 +1,49 @@
-# Member 1 Phase 1 — Current Handoff Index (Round 21)
+# Member 1 Phase 1 — Current Handoff Index (V5)
 
-**Current status as of 2026-11-30:** The Phase 1 ROR extraction, candidate selection,
-profiling and verification are implemented. The current review is **72 accepted,
-219 excluded, 2 institution-specific ROR cases pending**, plus **1 unmatched university**
-tracked separately. These are candidate/eligibility counts, not a final national count.
+**Current status as of 2026-12-01:** Member 1 ROR extraction and V5
+corrective code are locally verified. **251/251 tests passed**, while the ROR
+review remains **72 provisional accepted / 219 excluded / 2 pending** plus
+**one unmatched outside ROR**. No final national or downstream count is claimed.
 
-## Current canonical Member 1 artifacts
+## V5 — active delivery (2026-12-01)
+
+**Status:** Member 1 V5 fixes implemented and locally validated; **251 tests
+passed** on Windows/Python 3.11. The PR requires leader review and merge. The
+previous merged baseline was `origin/main` at `7fe1b76`, integrated locally
+as `9ec3ee0`. All 72 accepted candidates are still **provisional**.
+
+| Current purpose | Latest Member 1 artifact |
+|---|---|
+| Complete chronological Round 1–21 and V5 work history | `docs/member1_phase1_complete_worklog.md` |
+| V5 issue-by-issue fixes, M2/M3 helper signatures and pending decisions | `docs/member1_v5_final_handoff.md` |
+| Actual 251-test run and offline-generation evidence | `docs/member1_v5_execution_evidence.md` |
+| V5 student walkthrough and demo commands | `docs/member1_phase1_walkthrough_final.md` |
+| V5 execution narrative (Round 20/21 history still included) | `docs/member1_run_evidence_final.md` |
+| Validated ROR notebook (13 code cells; Round 21 review data) | `notebooks/member1_phase1_ror_lab_validated.ipynb` |
+| Safe immutable snapshots / canonical raw-ref / manifest API | `src/files.py` |
+| Repeatable isolated ROR and university reconstruction | `scripts/member1/regenerate_v5.py` |
+| Reusable generic real/synthetic profiling interface | `scripts/member1/reusable_profile.py` |
+| Full V5 acceptance interface | `scripts/member1/v5_acceptance.py` |
+| V5 regression coverage and synthetic fixtures | `tests/test_member1_v5.py`, `tests/fixtures/member1_v5/` |
+| Current ROR source quality report (same underlying Round 21 data) | `reports/data_quality_report_member1_verified_round21.md` |
+| Current ROR source assessment (same underlying Round 21 data) | `reports/source_evaluation_member1_round21_handoff.md` |
+
+**Actual data:** ROR v2.16, 293 Egyptian organizations / 10 columns; 72
+provisional candidates, 219 excluded and 2 institution-specific reviews;
+Hurghada is one unmatched external institution. Original ZIP SHA256 is unchanged:
+`40bdfe53bcf8c5216ce9f1af35ab07b4851aa6083738654ac6c570834f98136b`.
+
+**Reports:** The official shared destinations `reports/source_evaluation.md`
+and `reports/data_quality_report.md` are occupied/untracked on the owner's
+machine; neither was overwritten. Existing Member 1 report fallbacks were
+approved in V5. Future team-wide consolidation is owned by M6. Neither
+real downstream before/after cleaning statistics nor cross-source verification
+are claimed by this Member 1 delivery.
+
+**Remote status:** This section was prepared before the V5 corrective commit
+and push. A local test pass or staged file is **not** evidence of PR approval.
+
+## Round 21 data artifacts (still current for ROR input)
 
 | Purpose | Latest Member 1 file |
 |---|---|
@@ -37,8 +75,8 @@ tracked separately. These are candidate/eligibility counts, not a final national
 
 The **team plan** names `reports/source_evaluation.md` and
 `reports/data_quality_report.md`. These are shared deliverable paths, not a
-license to overwrite teammate work. The leader should choose whether to
-combine/rename the Member 1 reports into those team-owned canonical paths.
+license to overwrite teammate work. V5 permits Member 1 fallbacks where local shared paths are occupied;
+M6 is responsible for eventual team-wide consolidation.
 
 ## Outstanding dependencies and next step
 

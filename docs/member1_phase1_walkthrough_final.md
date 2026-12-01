@@ -1,6 +1,6 @@
 # Project 23 — Member 1 Phase 1: Code & Defense Walkthrough
 
-> **CURRENT HANDOFF — ROUND 21 (2026-11-30):** 293 Egyptian ROR organizations; 72 accepted university candidates, 219 excluded, 2 institution-specific reviews and 1 separately documented unmatched university. The older figures below remain historical evidence. For the latest walkthrough, see `docs/member1_current_handoff_index.md`.
+> **CURRENT HANDOFF — V5 (2026-12-01):** 293 Egyptian ROR organizations; 72 provisional accepted, 219 excluded and 2 evidence reviews. V5 corrected the implementation, not the authoritative Round 21 selection; the merged suite passed 251 tests. Historical Round 20/21 checkpoints remain traceable below.
 
 **Purpose:** Explain **what was executed, why, and how to demonstrate it** to the instructor. This is a new Member 1 note, not a replacement for `README.md`, `docs/data_contracts.md` or the team's shared reports.
 
@@ -10,14 +10,14 @@
 |---|---|
 | `src/files.py` | Production-grade helpers the user already implemented and tested: hashing, no-overwrite snapshot download, ZIP extraction, conversion and CSV export |
 | `src/profiling.py` | Production profiling functions already implemented and tested, including missingness, JSON arrays, structure, type distribution, and plots |
-| `tests/test_member1_*.py` | Existing user-created tests for the code above (160 passed in most recent shared run) |
+| `tests/test_member1_*.py` | Existing user-created tests for the code above (historical Round 20 test run: 160; V5 combined suite: 251) |
 | `scripts/member1/snapshot_check.py` | Offline demonstration of file provenance and ZIP integrity |
 | `scripts/member1/extraction_check.py` | Demonstrate a repeatable raw ZIP → Egyptian records comparison |
 | `scripts/member1/profile_check.py` | Demonstrate data-quality metrics with pandas |
 | `scripts/member1/university_review_check.py` | Demonstrate reviewed inclusion statuses without changing decisions |
 | `scripts/member1/quality_report_generate.py` | Recompute a **new** report from current files |
 | `notebooks/member1_phase1_ror_lab_validated.ipynb` | A section-style interactive workbook with short cells and visible output |
-| `reports/data_quality_report_member1_updated.md` | A documented summary of previously observed, successful runs |
+| `reports/data_quality_report_member1_verified_round21.md` | Current real ROR report; V5 adds reproducible staged verification, not fabricated new source counts |
 
 **Do not copy the 1,673-page PowerShell log into the repo.** It is an audit trail with experiments and failed attempts, not the final implementation. The existing repository files are the primary source of truth; these scripts illustrate and reproduce their behavior.
 
@@ -35,7 +35,7 @@ print(df.isna().sum())                   # Missing values
 print(df['country_code'].value_counts())
 ```
 
-**Why 293?** `country_code == "EG"` selects Egyptian ROR **organizations**; 126 have the **education** type, but that includes more than universities. The *accepted* university list currently has 69 records with five pending team decisions.
+**Why 293?** `country_code == "EG"` selects Egyptian ROR **organizations**; 126 have the **education** type, but that includes more than universities. In historical Round 20 there were 69 accepted and five pending; current V5 uses the 72 accepted *provisional* Round 21 candidates, with two entity-specific cases pending.
 
 ## 3. Week 02 — File ingestion, ZIP and JSON
 
@@ -95,7 +95,7 @@ Run in terminal:
 .\.venv\Scripts\python.exe -m scripts.member1.university_review_check
 ```
 
-The script checks that all 293 organizations have a unique review record, the 69 accepted IDs correspond to a *draft* CSV drawn from the source organizations, and only known status labels occur. It does **not** settle the five team-policy questions on academies, branches, inactive institutions, or Zewail City's ROR mapping.
+The current script verifies all 293 unique review entries, the 72 accepted provisional ROR IDs against source rows and original raw references, and known status labels. The two outstanding cases (Zewail City identity and El Asher historical dates) require independent evidence; the code does not silently accept them.
 
 `reports/ror_university_review_round20.csv` remains **69 accepted / 219 excluded / 5 needs_review**. Do **not** hand off the draft as a finalized university scope without team agreement.
 
@@ -106,7 +106,7 @@ The Member 1 figures were generated and validated on the user's local repository
 - `reports/figures/member1_ror_missingness_before_cleaning.png`
 - `reports/figures/member1_ror_organization_types_before_cleaning.png`
 
-Both use the real source CSV, not typed-in counts. The figures themselves are **already in the user's repo working tree** and are not part of this package. Preserve them when staging.
+Both use the real ROR source CSV and are committed under `reports/figures/` in the uploaded Member 1 branch snapshot. V5 code fixes do not require redrawing them because the underlying source values are unchanged.
 
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.member1.quality_report_generate --output reports/data_quality_report_member1_regenerated.md
@@ -123,11 +123,11 @@ git status --short
 git diff --check
 ```
 
-Most recent user run: **160 passed**. This number is not automatically the new result; rerun after installation. `git diff --check` does **not** check untracked file contents. `??` = untracked; review the exact filenames before staging them. Do not run `git add .`, `git reset --hard`, or any deletion/overwrite command.
+Historical Round 20 run: **160 passed**; current Windows/Python 3.11 V5 combined run: **251 passed**. Rerun after any future code changes. `git diff --check` does **not** check untracked file contents. `??` = untracked; review the exact filenames before staging them. Do not run `git add .`, `git reset --hard`, or any deletion/overwrite command.
 
 ## 8. Defense quick questions
 
-**Q: What is the difference between 152,297, 293, 126 and 69?** 152,297 = global ROR records in v2.16. 293 = Egyptian organizations from locations. 126 = Egyptian records with education type. 69 = manually accepted university candidates pending five additional decisions.
+**Q: What is the difference between 152,297, 293, 126 and 72?** 152,297 = global ROR records in v2.16. 293 = Egyptian organizations from locations. 126 = records with `education` type (not all universities). 72 = current *provisional* accepted university candidates; 69 was historical Round 20.
 
 **Q: Why preserve `raw_ref`?** It links each extracted row to a ZIP file, a JSON array index and a source ROR ID so it can be traced to its raw record.
 
@@ -135,7 +135,7 @@ Most recent user run: **160 passed**. This number is not automatically the new r
 
 **Q: Did you replace missing names?** No. We preserved values/languages from ROR; missing preferred-language columns are measured, not invented.
 
-**Q: Is the whole phase done?** Not fully: the five university-scope decisions, shared manifest/data contracts and the after-cleaning report updates require team coordination. Do not claim completion of those items.
+**Q: Is Member 1 done?** The independently executable V5 corrections passed 251 local tests and are ready for PR review. Two institution-specific evidence decisions and team-controlled research dates, matching, real downstream profiling and final reports remain pending; they are not claimed complete.
 
 **Q: Which parts come from the sections?** DataFrame inspection and `value_counts` (Week 01); CSV/ZIP/JSON read and provenance (Week 02); missingness and duplicate checks (Week 05). `src` functions are project-specific adaptations and our checks are more detailed than the minimal in-class examples.
 
@@ -176,3 +176,39 @@ The current source of truth is **72 accepted, 219 excluded, 2 pending**, with
 11 manifest checks passed. Re-run tests after any future change.
 Two actual institution-specific checks remain open. They are not pending
 policy-definition questions; they need official identity/date evidence.
+
+## 11. V5 current walkthrough — updated tools and reproduction
+
+The previous sections describe the teaching exercises and retain Round 20/21
+history. **Current implementation** extends them with immutable snapshot and
+sequential manifest APIs in `src/files.py`, repeatable ROR regeneration in
+`scripts/member1/regenerate_v5.py`, and reusable profiling in
+`scripts/member1/reusable_profile.py` (machine-readable schema
+`member1.profile.v1`). The full V5 finding map and M2/M3 usage are in
+`docs/member1_v5_final_handoff.md`.
+
+### Verification on Windows from the repository root
+
+```powershell
+& .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider
+& .\.venv\Scripts\python.exe -m pip check
+& .\.venv\Scripts\python.exe -B -m scripts.member1.snapshot_check
+& .\.venv\Scripts\python.exe -B -m scripts.member1.extraction_check
+& .\.venv\Scripts\python.exe -B -m scripts.member1.profile_check
+& .\.venv\Scripts\python.exe -B -m scripts.member1.university_review_check
+```
+
+For fresh offline reconstruction, run `scripts.member1.regenerate_v5` into a
+**new, isolated staging folder**, then run with `--verify-existing`; generate
+the verified report against those staged ROR/accepted CSVs. See the exact
+commands and arguments in `docs/member1_v5_final_handoff.md`; never point the
+staging output at an existing official or team-owned report.
+
+`reusable_profile.py` can profile actual available ROR source files and
+compare like-for-like **synthetic** source before/after fixtures. This is a
+reusable capability for future Member 6 use, *not* real downstream results.
+
+**Latest locally observed V5 checks (2026-12-01):** 251 tests passed,
+11 manifest checks, 293 Egyptian organizations, 72 provisional accepted,
+219 excluded, 2 still pending; unchanged SHA256. Data-contract fields,
+review decisions and report values are unchanged by the V5 code patch.

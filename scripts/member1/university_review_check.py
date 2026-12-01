@@ -17,24 +17,24 @@ def audit(organizations_path, review_path, accepted_draft_path):
     review = pd.read_csv(review_path, dtype="string")
     draft = pd.read_csv(accepted_draft_path, dtype="string")
 
-    assert organizations["ror_id"].is_unique
-    assert review["ror_id"].is_unique
-    assert draft["ror_id"].is_unique
-    assert set(organizations["ror_id"]) == set(review["ror_id"])
-    assert set(review["review_status"].unique()) <= {
-        "accepted", "excluded", "needs_review"
-    }
+    if not all(dataset["ror_id"].is_unique for dataset in (organizations, review, draft)):
+        raise ValueError("Duplicate university review IDs")
+    if set(organizations["ror_id"]) != set(review["ror_id"]):
+        raise ValueError("Review must cover every ROR organization")
+    if not set(review["review_status"].unique()) <= {"accepted", "excluded", "needs_review"}:
+        raise ValueError("Invalid review statuses")
 
     counts = review["review_status"].value_counts()
     expected_ids = set(review.loc[review["review_status"].eq("accepted"), "ror_id"])
-    assert set(draft["ror_id"]) == expected_ids
-    assert len(draft) == len(expected_ids)
+    if set(draft["ror_id"]) != expected_ids or len(draft) != len(expected_ids):
+        raise ValueError("Accepted candidate IDs differ from explicit decisions")
 
     source_rows = organizations.loc[
         organizations["ror_id"].isin(expected_ids), draft.columns
     ].sort_values("ror_id").reset_index(drop=True)
     draft_rows = draft.sort_values("ror_id").reset_index(drop=True)
-    pd.testing.assert_frame_equal(source_rows, draft_rows, check_dtype=False)
+    if not source_rows.astype("string").equals(draft_rows.astype("string")):
+        raise ValueError("Candidate data differs from authoritative extracted ROR rows")
 
     print("=== UNIVERSITY REVIEW AUDIT ===")
     print("All organizations:", len(organizations))

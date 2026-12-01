@@ -1,0 +1,109 @@
+# Member 1 / Phase 1 — V5 correction handoff
+
+**Reviewed branch baseline:** `feature/member1-files` at `2282eb8` before sync.
+**Main merged locally by developer:** `7fe1b76` via merge commit `9ec3ee0`.
+**Reported combined regression baseline on Windows / Python 3.11:** 236 passed (before V5 modifications).
+**ROR:** v2.16 snapshot pinned SHA256 `40bdfe53bcf8c5216ce9f1af35ab07b4851aa6083738654ac6c570834f98136b`.
+
+> **V5 actual local result (2026-12-01): 251 tests passed**, `pip check` passed, ROR regeneration/repeat-run/verified report passed. This is not GitHub PR approval. See `docs/member1_v5_execution_evidence.md` and the full history in `docs/member1_phase1_complete_worklog.md`.
+
+## Ownership and compatibility
+
+These changes affect Member 1 files and tests only. `src/pipeline.py`, `src/validation.py`, `src/logging_utils.py`, and their Member 6 tests are **not modified**. Shared logging conventions should be used by orchestration code; Member 1 library functions do not configure global handlers. Integration across ROR, OpenAlex, Crossref and Wikipedia is owned by Member 6, with downstream candidate schema and cleaning owned by Members 4/5. The full-source `verify_raw_data` adapter is not an appropriate ROR-only acceptance check.
+
+## Finding tracking
+
+| Finding | Resolution / artifact |
+|---|---|
+| M1-001 | Preserve `former_names` as null where unavailable. ROR Egypt subset name types were `label`, `ror_display`, `acronym`, `alias`; **no former-name type** is exposed in the pinned snapshot. The `Capital University` ROR record also lists `Helwan University` as an `alias`, which does *not* prove an explicitly sourced historical relationship. No aliases are relabeled. |
+| M1-002 | Existing MANIFEST timestamp is an **estimated filesystem mtime**, never claimed as verified HTTP retrieval. `save_raw_snapshot_bytes` returns the true UTC acquisition time for new files; manifest record builder validates offset-aware timestamps. |
+| M1-003 | `src/files.py` implements canonical paths, `save_raw_snapshot_bytes`, `build_manifest_record`, `register_manifest_record`. Appending a new row is sequential, idempotent and atomic, retaining original metadata on reuse. Source URL/timeout are optional caller inputs; `download_snapshot` accepts timeout or `config` but retains legacy defaults. |
+| M1-004 | `canonical_project_path` / `canonical_raw_ref` standardize project-relative paths and canonical compact JSON, preserve IDs and ZIP locator; explicit project root rejects outside paths. |
+| M1-005 | Current Member 1 ROR quality and source evaluation reports remain in `reports/data_quality_report_member1_verified_round21.md` and `reports/source_evaluation_member1_round21_handoff.md`. **Official** `reports/data_quality_report.md` and `reports/source_evaluation.md` were locally untracked/occupied in the developer working copy and must not be overwritten without ownership confirmation. M6 owns consolidation. |
+| M1-006 | `scripts/member1/regenerate_v5.py` generates fresh `ror_egyptian_organizations.csv` and `ror_universities.csv` under an explicit isolated output directory; `--verify-existing` repeats extraction/decision validation without writing. |
+| M1-007 | Round 21 machine-readable decision input stays `reports/ror_university_review_round21.csv`. 72 accepted **provisional** IDs, 219 excluded, 2 pending. Zewail City (`04w5f4y88`) remains subject to university-versus-city attribution; El Asher (`042967d53`) awaits official dates and collection scope. Hurghada University is an unmatched, **separate** record, not a fabricated ROR ID. Arab Academy for Management, Banking and Financial Sciences stays provisionally accepted. |
+| M1-008 | Reusable same-source profiler: `scripts/member1/reusable_profile.py`. Schema `member1.profile.v1` with keys `before`, optional `after` / `comparison`; each summary holds row/column counts, duplicate rows/keys, missing keys, column missingness, dtypes, parsed numeric validity/ranges/means, parsed UTC date validity/ranges and nested JSON-array distribution. Missing values are excluded from numeric/date counts, and empty `[]` arrays are valid. Fixtures in `tests/fixtures/member1_v5/` are **synthetic**. |
+| M1-009 | Closed; historical Round 20 artifacts kept. |
+| M1-010 | Verified report invokes full raw extraction and candidate-row comparison, detecting changed names and changed ZIP locator even if ID/file remain unchanged. |
+| M1-011 | `profile_check` checks required nested arrays for *both missing and invalid*, checks missing country codes explicitly; nullable names/former names remain valid. |
+| M1-012 | Runtime `assert` gates replaced with explicit error checks in Member 1 CLIs; `python -O` invalid-input tests added. |
+| Codex M1-05 | Exclusive `os.link` publication retained. If hard links are unsupported, error explains the filesystem requirement; no unsafe overwrite fallback. |
+
+## Shared function signatures for M2 and M3
+
+```python
+from src.files import (canonical_project_path, canonical_raw_ref,
+                       save_raw_snapshot_bytes, build_manifest_record,
+                       register_manifest_record, download_snapshot)
+
+# M2 ROR / API: if a provider publishes an SHA256, pass it to the
+# immutable snapshot helper; use the project's sequential manifest writer.
+entry = save_raw_snapshot_bytes(http_response_bytes, "data/raw/openalex/dated_page.json", expected_sha256=None)
+record = build_manifest_record(entry["path"], "https://api.openalex.org/...",
+           entry["retrieved_at_utc"], rows=10, project_root=".")
+register_manifest_record("data/raw/MANIFEST.csv", record, project_root=".")
+
+# M3 Wikipedia HTML: external SHA256 is optional; derive the stored digest
+# from the raw bytes. On reuse, preserve metadata from existing MANIFEST.
+entry = save_raw_snapshot_bytes(html_bytes, "data/raw/wikipedia/dated_page.html")
+# Existing files return retrieved_at_utc=None; reuse registered metadata,
+# not a new invented acquisition date.
+```
+
+The MANIFEST writer requires sequential use. It validates unique headers, paths, hashes and keeps previous entries intact on failure. Do not write a row for `.gitkeep`. Callers can obtain API timeout settings from `config.yaml` and pass them through `download_snapshot(..., config=config)`; API retry/pagination and Wikipedia robots/rate-limit compliance belong to M2/M3.
+
+## Reproducible acceptance commands — from repo root
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$py = '.\.venv\Scripts\python.exe'
+& $py -B -m pytest -q -p no:cacheprovider
+& $py -m pip check
+& $py -B -m scripts.member1.snapshot_check
+& $py -B -m scripts.member1.extraction_check
+& $py -B -m scripts.member1.profile_check
+& $py -B -m scripts.member1.university_review_check
+
+# Choose a NEW isolated location; never overwrite official derived tables.
+New-Item -ItemType Directory -Force -Path 'reports/member1_v5_local_staging' | Out-Null
+& $py -B -m scripts.member1.regenerate_v5 --staging-dir 'reports/member1_v5_local_staging'
+& $py -B -m scripts.member1.regenerate_v5 --staging-dir 'reports/member1_v5_local_staging' --verify-existing
+& $py -B -m scripts.member1.quality_report_generate_verified `
+  --interim 'reports/member1_v5_local_staging/ror_egyptian_organizations.csv' `
+  --universities 'reports/member1_v5_local_staging/ror_universities.csv' `
+  --output 'reports/member1_v5_local_staging/verified_quality.md'
+
+# Example: real ROR source.
+New-Item -ItemType Directory -Force -Path 'reports/member1_v5_ror_profile' | Out-Null
+& $py -B -m scripts.member1.reusable_profile `
+  --input data/interim/ror_egyptian_organizations.csv --label ROR `
+  --stage before --keys ror_id `
+  --json-cols aliases acronyms organization_type relationships `
+  --output-dir reports/member1_v5_ror_profile
+
+# Synthetic same-source before/after example for M5.
+New-Item -ItemType Directory -Force -Path 'reports/member1_v5_synthetic_profile' | Out-Null
+& $py -B -m scripts.member1.reusable_profile `
+  --input tests/fixtures/member1_v5/synthetic_openalex_before.csv `
+  --after tests/fixtures/member1_v5/synthetic_openalex_after.csv `
+  --label synthetic_OpenAlex --stage synthetic_before --keys work_id `
+  --numeric citation_count --dates publication_date --json-cols authorships `
+  --output-dir reports/member1_v5_synthetic_profile
+```
+
+Run staging commands only against fresh **empty** folders, not old output directories. Future real downstream profiling is performed by M6 when M2/M3/M4 data becomes available. Keep staging results local, not in the PR unless agreed.
+
+## Verification on developer's actual merged checkout — completed locally
+
+- Confirmed Windows/Python 3.11 post-patch combined suite: **251 passed** (236 was the pre-patch merged baseline).
+- Confirmed original raw SHA256 before and after offline regeneration; 293 ROR rows, 72 provisional candidates and staged report manifest checks agree.
+- Real ROR and synthetic before/after profiling both passed; the example is explicitly synthetic. Stage only reviewed Member 1 files, never local drafts.
+- Stop and report if any Merge conflict, untracked-file collision or test failure arises.
+- `git push` the final corrections to `feature/member1-files` only. Existing open PR will update automatically; the team leader owns approval and merge.
+
+## Optional one-command acceptance evidence
+
+After applying the V5 patch, run from the repository root against a **new** stage:
+`python -B -m scripts.member1.v5_acceptance --staging-dir reports/member1_v5_staging --evidence docs/member1_v5_execution_evidence.md`
+
+This records full combined tests, SHA256 checks, fresh ROR extraction, repeat verification, verified staged report, and real-vs-synthetic profiling results without changing any official source files. Do not commit staging outputs, only the intended Member 1 documentation and code.

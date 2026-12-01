@@ -33,14 +33,17 @@ def check_extraction(zip_path: Path, csv_path: Path):
     rebuilt = pd.DataFrame(rows, columns=COLUMNS).astype("string")
     saved = pd.read_csv(csv_path, dtype="string")
 
-    assert rebuilt["ror_id"].is_unique
-    assert saved["ror_id"].is_unique
-    assert list(saved.columns) == COLUMNS
-    assert len(rebuilt) == len(saved)
+    if not rebuilt["ror_id"].is_unique or not saved["ror_id"].is_unique:
+        raise ValueError("Duplicate ROR IDs in extraction")
+    if list(saved.columns) != COLUMNS:
+        raise ValueError("Unexpected extracted CSV columns")
+    if len(rebuilt) != len(saved):
+        raise ValueError("Extracted row count mismatch")
 
     rebuilt = rebuilt.sort_values("ror_id").reset_index(drop=True)
     saved = saved.sort_values("ror_id").reset_index(drop=True)
-    pd.testing.assert_frame_equal(rebuilt, saved, check_dtype=False)
+    if not rebuilt.equals(saved):
+        raise ValueError("Extracted CSV differs from ROR snapshot, including raw locator")
     return len(saved), len(saved.columns)
 
 

@@ -1,12 +1,12 @@
 # Project 23 — Member 1 / Phase 1: Complete Work History, Decisions & Troubleshooting
 
-> **CURRENT HANDOFF — ROUND 21 (2026-11-30):** 293 Egyptian ROR organizations; 72 accepted university candidates, 219 excluded, 2 institution-specific reviews and 1 separately documented unmatched university. The older figures below remain historical evidence. For the latest worklog status, see `docs/member1_current_handoff_index.md`.
+> **CURRENT HANDOFF — V5 (2026-12-01):** The ROR baseline remains 293 Egyptian organizations, 72 provisional university candidates, 219 excluded and 2 entity-specific reviews. Member 1 V5 fixes passed 251 combined tests after merging Member 6 `main`. Sections 0–9 reflect the earlier Round 20 checkpoint; the Round 21 follow-up and V5 stages below are chronological history. See `docs/member1_current_handoff_index.md`.
 
 > **Project:** Research Output of Egyptian Universities
 > **Owner / scope:** Member 1 — Files, ROR source ingestion, source profiling, university eligibility review and source documentation
 > **Working branch:** `feature/member1-files`
-> **Activity covered:** 29–30 November 2026, through the latest Final Delivery Audit
-> **Status at this checkpoint:** **Technical outputs and local checks passed; team scope decisions, documentation-reference cleanup, Git staging/commit/PR remain open.**
+> **Activity covered:** 29 November – 1 December 2026 (historical Round 20 checkpoint + Round 21 + V5)
+> **Status at the earlier Round 20 checkpoint:** **Technical checks passed; five special cases and Git publication remained open then.** See V5 stages below for current status.
 > **Evidence basis:** `Windows PowerShell 5(1).docx` (uploaded local PowerShell session, approximately 1,891 parsed pages), the corresponding command outputs, and the follow-up Phase 1 commands and outputs reported in the conversation. This is an **organized, evidence-based work history**, not a verbatim reproduction of the enormous terminal transcript.
 
 ## 0. Read this first: what this document does — and does not — prove
@@ -770,3 +770,84 @@ A: They show current automated checks passed locally. They do not resolve instit
 **Current handoff index:** `docs/member1_current_handoff_index.md`.
 **Current report:** `reports/data_quality_report_member1_verified_round21.md`.
 **Current evaluation:** `reports/source_evaluation_member1_round21_handoff.md`.
+
+## 11. V5 — final independent Member 1 corrections, 2026-12-01
+
+> This is a **new chronological entry**, not a rewrite of Round 1–21.
+> Older counts (69 universities / five pending and 160/163 tests) remain
+> historical checkpoints; they are not the current acceptance result.
+
+### Stage 30 — Integrate the team baseline without altering Member 6 code
+
+- Fetched `origin/main` at `7fe1b76` (Member 6 PR #7), then merged it on
+  `feature/member1-files` as local merge commit `9ec3ee0` with no conflicts.
+- The incoming files concerned `src/logging_utils.py`, `src/pipeline.py`,
+  `src/validation.py` and Member 6 tests. No manual rewrite of them.
+- The combined test suite before V5 patches passed **236 tests** on the
+  owner's Python 3.11 environment; `pip check` passed.
+
+### Stage 31 — Implement V5 corrective work by finding
+
+- **M1-001:** `former_names` remains null when the pinned ROR name types do not
+  expressly identify historical names. Do not silently reclassify aliases.
+- **M1-002:** the original ROR MANIFEST retrieval time remains labeled an
+  estimated filesystem mtime; future acquisitions can record real UTC time.
+- **M1-003:** new Member 1 immutable snapshot/byte-hash and sequential manifest
+  registration helpers preserve existing entries and reject hash conflicts.
+- **M1-004:** canonical project-relative paths and compact raw JSON refs
+  support stable references and reject outside-root paths.
+- **M1-005:** official shared report paths were untracked/occupied on the owner's
+  machine. Current **ROR-only Member 1** reports remain at the authorized
+  fallback names under `reports/`; M6 owns later team-level consolidation.
+- **M1-006/007:** `regenerate_v5.py` recreates the 293 Egyptian ROR rows and the
+  72 provisional university candidates from pinned ZIP and explicit review
+  decisions, in a separate folder. 219 excluded / 2 pending; Hurghada stays
+  unmatched outside that count, and disputed acceptance remains provisional.
+- **M1-008:** `reusable_profile.py` produces machine-readable real ROR profiles
+  and labeled synthetic future-source before/after examples, not fabricated
+  real OpenAlex/Crossref/Wikipedia or post-cleaning statistics.
+- **M1-009:** historical reports kept, no change needed.
+- **M1-010:** verified report fails on mismatched candidate names/raw locators,
+  not just changed ROR IDs or registered file names.
+- **M1-011:** profile checks now reject missing required JSON arrays and
+  missing or non-EG country codes, while valid empty `[]` is allowed.
+- **M1-012:** Member 1 CLI validation uses explicit exceptions so optimized
+  Python (`-O`) cannot bypass verification.
+- **Codex M1-05:** documented unsupported hard-link filesystem behavior and
+  preserved immutable exclusive raw publication without an unsafe fallback.
+
+### Stage 32 — Run actual acceptance on the owner's merged checkout
+
+- Full combined V5 regression: **251 passed**; `pip check`: no broken requirements.
+- Original ROR ZIP SHA256 before/after offline regeneration:
+  `40bdfe53bcf8c5216ce9f1af35ab07b4851aa6083738654ac6c570834f98136b`.
+- Extraction comparison: **293 × 10**; university review **72 accepted, 219
+  excluded, 2 pending**; verified staged report passed **11 manifest checks**.
+- Fresh isolated offline generation and `--verify-existing` repeat-run passed;
+  the last good official files and raw ZIP were not replaced.
+- Reusable profiling ran against the **real** ROR 293-row input and an
+  explicitly **synthetic** OpenAlex same-source before/after fixture.
+- V5 run evidence: `docs/member1_v5_execution_evidence.md`.
+
+### Stage 33 — Final handoff and what remains outside Member 1
+
+- Finding-by-finding explanation, downstream helper signatures, examples and
+  actual reproduction commands: `docs/member1_v5_final_handoff.md`.
+- Reusable code: `src/files.py`, `scripts/member1/regenerate_v5.py` and
+  `scripts/member1/reusable_profile.py`; new tests and labeled fixtures are
+  under `tests/`.
+- The two identity/historical-date reviews (Zewail City and El Asher University)
+  remain open, as does separate Hurghada cross-source matching. The research
+  period and real future-source ingestion remain M6-coordinated dependencies.
+- This entry documents **locally verified, staged V5 work**, not proof of its
+  future GitHub push or approval by the Team Leader. Preserve drafts locally.
+
+### Worklog maintenance for every future update
+
+Keep the append-only chronology above. For each new change, add the actual date,
+files, reason, tests, and impact on the team. Refresh the **current** status in
+`docs/member1_current_handoff_index.md`, the current reproducibility commands
+in `docs/member1_phase1_walkthrough_final.md`, and test results in
+`docs/member1_run_evidence_final.md`. A generated report must be regenerated
+from data rather than manually rewriting numbers. M6 owns shared README,
+contracts, official reports and downstream integration.

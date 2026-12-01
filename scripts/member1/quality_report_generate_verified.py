@@ -6,87 +6,50 @@ from pathlib import Path
 
 import pandas as pd
 
-from scripts.member1.quality_report_generate import build_report
+from scripts.member1.quality_report_generate import build_report, RAW, INTERIM, REVIEW
+from scripts.member1.extraction_check import check_extraction
+from scripts.member1.university_review_check import audit
 from src.validation import check_manifest_integrity
 
 
-def generate_verified_report():
-    manifest = pd.read_csv(
-        "data/raw/MANIFEST.csv",
-        dtype="string",
-        keep_default_na=False,
-    )
-
-    organizations = pd.read_csv(
-        "data/interim/ror_egyptian_organizations.csv",
-        dtype="string",
-    )
-
-    universities = pd.read_csv(
-        "data/interim/ror_universities.csv",
-        dtype="string",
-    )
-
-    review = pd.read_csv(
-        "reports/ror_university_review_round21.csv",
-        dtype="string",
-    )
-
-    results = check_manifest_integrity(
-        manifest,
-        str(Path.cwd()),
-    )
-
+def generate_verified_report(raw=RAW, interim=INTERIM, review_path=REVIEW,
+                             universities_path=Path("data/interim/ror_universities.csv"),
+                             manifest_path=Path("data/raw/MANIFEST.csv"),
+                             project_root=None):
+    project_root = Path(project_root or Path.cwd())
+    manifest = pd.read_csv(manifest_path, dtype="string", keep_default_na=False)
+    results = check_manifest_integrity(manifest, str(project_root))
     failures = [result for result in results if not result.passed]
     if failures:
-        raise AssertionError(f"Manifest failures: {failures}")
+        raise ValueError(f"Manifest failures: {failures}")
 
-    statuses = review["review_status"].value_counts()
+    # Compare every extracted row AND ZIP locator against the immutable ROR JSON.
+    check_extraction(Path(raw), Path(interim))
+    statuses = audit(Path(interim), Path(review_path), Path(universities_path))
+    organizations = pd.read_csv(interim, dtype="string")
+    universities = pd.read_csv(universities_path, dtype="string")
+    review = pd.read_csv(review_path, dtype="string")
 
-    assert len(organizations) == 293
-    assert len(universities) == 72
-    assert len(review) == 293
+    if len(organizations) != len(review):
+        raise ValueError("Incomplete ROR review")
+    if len(universities) != int(statuses.get("accepted", 0)):
+        raise ValueError("Accepted university count mismatch")
+    accepted = set(review.loc[review["review_status"].eq("accepted"), "ror_id"])
+    pending = set(review.loc[review["review_status"].eq("needs_review"), "ror_id"])
+    if accepted & pending:
+        raise ValueError("Pending records cannot be accepted")
 
-    assert statuses.get("accepted", 0) == 72
-    assert statuses.get("excluded", 0) == 219
-    assert statuses.get("needs_review", 0) == 2
-
-    assert organizations["ror_id"].is_unique
-    assert universities["ror_id"].is_unique
-    assert review["ror_id"].is_unique
-
-    accepted = set(
-        review.loc[
-            review["review_status"].eq("accepted"),
-            "ror_id",
-        ]
-    )
-
-    pending = set(
-        review.loc[
-            review["review_status"].eq("needs_review"),
-            "ror_id",
-        ]
-    )
-
-    assert set(universities["ror_id"]) == accepted
-    assert not (accepted & pending)
-    assert accepted.issubset(set(organizations["ror_id"]))
-
-    def normalize_path(value):
-        return str(value).replace("\\", "/").removeprefix("./")
-
-    registered = {
-        normalize_path(value)
-        for value in manifest["file"]
-    }
-
+    registered = {str(value).replace("\\", "/").removeprefix("./") for value in manifest["file"]}
     for dataset in (organizations, universities):
         for value in dataset["raw_ref"]:
-            reference = json.loads(value)
-            assert normalize_path(reference["file"]) in registered
+            try:
+                reference = json.loads(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Invalid raw reference") from exc
+            if reference.get("file") not in registered:
+                raise ValueError("Raw reference file not registered")
 
-    report = build_report()
+    report = build_report(raw=raw, interim=interim, review_path=review_path)
 
     old_status = (
         "**Status:** Draft ROR profiling. Scope rules are applied; "
@@ -99,7 +62,8 @@ def generate_verified_report():
         "downstream cleaning is pending."
     )
 
-    assert report.count(old_status) == 1
+    if report.count(old_status) != 1:
+        raise ValueError("Unexpected quality report status template")
     report = report.replace(old_status, new_status)
 
     report += f"""
@@ -138,6 +102,11 @@ Wikipedia collection or final university matching.
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--raw", type=Path, default=RAW)
+    parser.add_argument("--interim", type=Path, default=INTERIM)
+    parser.add_argument("--review", type=Path, default=REVIEW)
+    parser.add_argument("--universities", type=Path, default=Path("data/interim/ror_universities.csv"))
+    parser.add_argument("--manifest", type=Path, default=Path("data/raw/MANIFEST.csv"))
     args = parser.parse_args()
 
     if not args.output.parent.is_dir():
@@ -146,7 +115,9 @@ def main():
     if args.output.exists() or args.output.is_symlink():
         raise FileExistsError(args.output)
 
-    report, checks = generate_verified_report()
+    report, checks = generate_verified_report(
+        raw=args.raw, interim=args.interim, review_path=args.review,
+        universities_path=args.universities, manifest_path=args.manifest)
 
     with args.output.open("x", encoding="utf-8") as file:
         file.write(report)
@@ -154,7 +125,7 @@ def main():
     print("=== VERIFIED QUALITY REPORT ===")
     print("Created:", args.output)
     print("Manifest checks:", checks)
-    print("Accepted: 72 | Excluded: 219 | Pending: 2")
+    print("Verified candidate counts appear in the generated report")
     print("Source datasets unchanged.")
     print("VERIFIED REPORT GENERATION: PASSED")
 
