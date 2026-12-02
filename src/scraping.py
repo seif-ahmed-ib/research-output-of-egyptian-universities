@@ -260,8 +260,7 @@ def read_manifest(manifest_path: Path = MANIFEST_PATH) -> pd.DataFrame:
         with Path(manifest_path).open(encoding="utf-8-sig", newline="") as handle:
             reader = csv.reader(handle, strict=True)
             columns = next(reader, [])
-            required = {"file", "source_url", "retrieved_at_utc", "sha256"}
-            if not required <= set(columns) or len(set(columns)) != len(columns):
+            if not set(MANIFEST_COLUMNS) <= set(columns) or len(set(columns)) != len(columns):
                 raise SnapshotIntegrityError("Manifest is missing required columns or has duplicate columns")
             records = []
             for record in reader:
@@ -315,7 +314,7 @@ def load_verified_snapshot(path: Path, *, expected_sha256: str, project_root: Pa
     registered = record["retrieved_at_utc"]
     if not is_valid_utc_timestamp(registered):
         raise SnapshotIntegrityError(f"Invalid or unresolved acquisition time for {rel}")
-    row_count = record.get("rows", "")
+    row_count = record["rows"]
     if row_count and not re.fullmatch(r"[0-9]+", row_count):
         raise SnapshotIntegrityError(f"Invalid manifest rows for {rel}")
     source_url = record["source_url"]

@@ -18,7 +18,8 @@ def wikipedia_case(demo_paths):
     df.to_csv(csv, index=False)
     manifest = root / "isolated_manifest.csv"
     pd.DataFrame([{"file": snapshot.name, "sha256": digest, "source_url": S.PAGE_URL,
-                   "retrieved_at_utc": "2026-12-01T18:34:47Z"}]).to_csv(manifest, index=False)
+                   "retrieved_at_utc": "2026-12-01T18:34:47Z",
+                   "rows": "", "notes": ""}]).to_csv(manifest, index=False)
     return csv, {"snapshot": snapshot, "expected_sha256": digest, "manifest": manifest}
 
 

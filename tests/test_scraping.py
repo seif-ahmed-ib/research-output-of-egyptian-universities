@@ -206,13 +206,20 @@ def _registered_project(tmp_path: Path, body: bytes, retrieved: str) -> tuple[Pa
     return path, digest
 
 
-def test_verified_cache_reuse_makes_no_network_and_keeps_original_timestamp(tmp_path, monkeypatch):
+@pytest.mark.parametrize("empty_optional_values", [False, True])
+def test_verified_cache_reuse_makes_no_network_and_keeps_original_timestamp(
+    tmp_path, monkeypatch, empty_optional_values
+):
     monkeypatch.setattr(requests.Session, "get", no_network)
     body = FIXTURE.encode("utf-8")
     path, digest = _registered_project(tmp_path, body, "2026-01-01T00:00:00Z")
+    manifest = tmp_path / "data/raw/MANIFEST.csv"
+    if empty_optional_values:
+        frame = pd.read_csv(manifest, dtype=str, keep_default_na=False)
+        frame.assign(rows="", notes="").to_csv(manifest, index=False)
     os.utime(path, (0, 0))                            # mtime must NOT be used
     snap = S.load_verified_snapshot(path, expected_sha256=digest, project_root=tmp_path,
-                                    manifest_path=tmp_path / "data" / "raw" / "MANIFEST.csv")
+                                    manifest_path=manifest)
     assert snap.provenance_status == "verified_registered"
     assert snap.retrieved_at_utc == "2026-01-01T00:00:00Z"
 
@@ -237,7 +244,7 @@ def test_unregistered_file_is_not_trusted(tmp_path):
 
 @pytest.mark.parametrize("failure", [
     "conflicting_hash", "duplicate", "unknown_time", "naive_time", "non_utc",
-    "missing_record", "hash_mismatch", "missing_field", "blank_url",
+    "missing_record", "hash_mismatch", "missing_source_url", "missing_rows", "missing_notes", "blank_url",
 ])
 def test_verified_cli_refuses_manifest_problems_before_publication(
     tmp_path, monkeypatch, failure
@@ -262,8 +269,8 @@ def test_verified_cli_refuses_manifest_problems_before_publication(
         frame = frame.iloc[:0]
     elif failure == "hash_mismatch":
         frame["sha256"] = "a" * 64
-    elif failure == "missing_field":
-        frame = frame.drop(columns="source_url")
+    elif failure.startswith("missing_"):
+        frame = frame.drop(columns=failure.removeprefix("missing_"))
     elif failure == "blank_url":
         frame["source_url"] = ""
     frame.to_csv(manifest, index=False)
