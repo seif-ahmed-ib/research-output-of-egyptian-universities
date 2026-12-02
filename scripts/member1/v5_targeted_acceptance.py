@@ -35,6 +35,27 @@ def _run(label, arguments, records):
     return result.stdout
 
 
+def _check_evidence_destination(evidence, root=ROOT):
+    """Allow only named immutable Member 1 evidence files inside real docs/."""
+    root = Path(root).resolve()
+    docs = root / "docs"
+    if not docs.is_dir() or docs.is_symlink():
+        raise ValueError("Evidence docs directory missing or linked")
+    candidate = Path(evidence)
+    if candidate.is_symlink():
+        raise FileExistsError("Evidence path is an existing symlink")
+    resolved = candidate.resolve()
+    allowed = {
+        docs / "member1_v5_targeted_execution_evidence.md",
+        docs / "member1_v5_targeted_execution_evidence_merged_main.md",
+    }
+    if resolved not in allowed:
+        raise ValueError("Evidence path must be an approved Member 1 docs filename")
+    if resolved.exists():
+        raise FileExistsError("Evidence already exists; do not overwrite")
+    return resolved
+
+
 def run(stage, evidence):
     stage = Path(stage).resolve()
     evidence = Path(evidence).resolve()
@@ -47,10 +68,7 @@ def run(stage, evidence):
         raise FileExistsError("Use a NEW nonexistent staging directory")
     if not stage.parent.is_dir():
         raise FileNotFoundError("Staging parent missing")
-    if evidence != ROOT / "docs/member1_v5_targeted_execution_evidence.md":
-        raise ValueError("Evidence path must be docs/member1_v5_targeted_execution_evidence.md")
-    if evidence.exists() or evidence.is_symlink():
-        raise FileExistsError("Evidence already exists; do not overwrite")
+    evidence = _check_evidence_destination(evidence)
     if not DEFAULT_ZIP.is_file():
         raise FileNotFoundError("Pinned raw ROR archive missing")
     before = sha256_file(DEFAULT_ZIP)

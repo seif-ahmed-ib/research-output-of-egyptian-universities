@@ -99,3 +99,66 @@ not a claim that PR #6 has been merged). Prior 251-test ROR evidence remains
 `docs/member1_v5_execution_evidence.md`. Detailed shared signatures,
 updated examples and the five acceptance IDs: `docs/member1_v5_final_handoff.md`.
 The canonical 293/72 and 219/2+1 provisional scope is unchanged.
+
+## M3 main integration — Member 1 ROR-only verification boundary
+
+After integrating `main` at `8673a3e` into Member 1 as local merge
+`cb30935`, a previously passing optimized verified report test failed:
+`manifest_registered_files` reported three unregistered raw paths under
+`data/raw/wikipedia/` (two HTML snapshots and a nested `MANIFEST.csv`).
+Those files were introduced by the Member 3 PR #8; this is a **shared
+inventory/integration** issue, not a change to Member 1's pinned ROR data.
+
+Member 1 updated only `scripts/member1/quality_report_generate_verified.py`
+to call `check_manifest_integrity` against a **complete isolated ROR-only
+snapshot inventory** (temporary copies; no links). It still rejects changed
+ROR hashes, malformed ROR metadata, symlinks, extra/unregistered ROR raw files,
+invalid candidate rows or locators. It does not silently mark the global
+cross-source raw inventory as valid. The report explicitly labels its manifest
+check ROR-scoped; global MANIFEST completeness remains unresolved until Member
+6 coordinates registration/validation for Member 3's Wikipedia snapshots.
+
+Regression tests: `tests/test_member1_ror_manifest_scope.py` confirm the global
+gate fails for unrelated Wikipedia files while ROR-only verification passes,
+and ROR tampering, unregistered ROR files and missing ROR manifest records fail.
+The existing V5-A01–A05 tests remain in scope.
+
+**Post-merge evidence** (to be generated only by successful actual execution):
+`docs/member1_v5_targeted_execution_evidence_merged_main.md`. This is distinct
+from the earlier evidence file for the pre-integration 288 tests. Do not claim
+the merged full suite passes until verified on Windows/Python 3.11.
+
+Test command from repository root (use a NEW outside-Git stage directory):
+
+```powershell
+& .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider tests/test_member1_ror_manifest_scope.py tests/test_member1_v5_targeted.py
+& .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider
+& .\.venv\Scripts\python.exe -m pip check
+& .\.venv\Scripts\python.exe -B -m scripts.member1.v5_targeted_acceptance `
+    --stage "../Member1_V5_Merged_Stage_NEW" `
+    --evidence "docs/member1_v5_targeted_execution_evidence_merged_main.md"
+```
+
+The public shared M3/M6 raw-manifest gate should **still report the three
+unregistered Wikipedia paths** until Member 6 resolves the source registration
+policy. No M3/M6 modules, raw files or shared manifest are changed here.
+
+## Merged-main acceptance — actual Member 1 verification
+
+- Current Phase 1 / Member 1 branch includes the Member 3 merge at
+  `cb30935` (main `8673a3e`), with earlier focused corrections `adf3306`.
+- The team-wide raw MANIFEST still has 3 unregistered Wikipedia paths;
+  **this M3/M6 inventory issue remains open**. The Member 1 verified report
+  checks a complete ROR-only inventory; it does **not** certify all team inputs.
+- Acceptance runner now accepts exactly the previously approved original
+  evidence filename and the immutable `docs/member1_v5_targeted_execution_evidence_merged_main.md`
+  filename. Neither can overwrite a previous evidence file; all other paths fail.
+- Actual successful Windows/Python 3.11 rerun after the merge:
+  **37 focused A01–A05 tests passed**, **473 full-suite tests passed**,
+  **4 skipped**, dependencies checked, ROR pinned SHA256 unchanged.
+- Fresh isolated reconstruction and safe verify-existing repeat, staged report,
+  optimized `python -O` report, real ROR profiling and synthetic-only profiling
+  are documented in `docs/member1_v5_targeted_execution_evidence_merged_main.md`. The previous evidence file was preserved.
+- Project data stay at 293 Egyptian organizations / 72 provisional candidates /
+  219 excluded / 2 pending; unmatched Hurghada remains separate.
+- Existing PR #6 requires Member 6 review/approval; no direct main edit or merge.
