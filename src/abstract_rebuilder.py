@@ -13,7 +13,7 @@ from typing import Any, Optional, Sequence
 
 import pandas as pd
 
-from src.raw_ref import RawRefError, canonical_raw_ref, parse_raw_ref, strict_json_loads
+from src.raw_ref import occurrence_key, strict_json_loads
 from src.text_processing import is_missing
 
 logger = logging.getLogger("abstract_rebuilder")
@@ -47,7 +47,7 @@ def rebuild_abstract(index: Any) -> tuple[Optional[str], str, str]:
             return None, MISSING, "empty_cell"
         try:
             index = strict_json_loads(index)
-        except (ValueError, RawRefError):
+        except ValueError:
             return None, INVALID, "malformed_json"
         if index is None:
             return None, MISSING, "json_null"
@@ -89,10 +89,10 @@ def reconstruct_abstracts(extracts: pd.DataFrame) -> pd.DataFrame:
     if missing:
         raise AbstractRebuildError(f"extracts missing columns: {sorted(missing)}")
 
-    identities = []
-    for value in extracts["raw_ref"]:
-        file, locator = parse_raw_ref(value)
-        identities.append(canonical_raw_ref(file, locator))
+    identities = [
+        _occurrence_key(record.raw_ref, record.source_id)
+        for record in extracts.itertuples(index=False)
+    ]
     if len(set(identities)) != len(identities):
         raise AbstractRebuildError("duplicate occurrence identity (file + locator)")
 
@@ -157,10 +157,11 @@ def _nonblank(value, label: str) -> str:
     return value
 
 
-def _canonical_contributor(obj: Any) -> str:
-    if not isinstance(obj, dict) or set(obj) != {"file", "locator"}:
-        raise AbstractRebuildError("contributor must be an object with file and locator")
-    return canonical_raw_ref(obj["file"], obj["locator"])
+def _occurrence_key(value: Any, source_id: Any) -> str:
+    try:
+        return occurrence_key(value, source_id=_read_text_cell(source_id))
+    except ValueError as exc:
+        raise AbstractRebuildError(str(exc)) from exc
 
 
 def expand_mapping(mapping: pd.DataFrame, extracts: pd.DataFrame, *,
@@ -197,7 +198,9 @@ def expand_mapping(mapping: pd.DataFrame, extracts: pd.DataFrame, *,
             raise AbstractRebuildError(f"mapping raw_ref must be a non-empty array for {key}")
         local = set()
         for obj in contributors:
-            identity = _canonical_contributor(obj)
+            if not isinstance(obj, dict):
+                raise AbstractRebuildError("contributor must be an object with file and locator")
+            identity = _occurrence_key(obj, source_id)
             if identity in local:
                 raise AbstractRebuildError(f"duplicate contributor inside one array for {key}")
             local.add(identity)
@@ -210,8 +213,7 @@ def expand_mapping(mapping: pd.DataFrame, extracts: pd.DataFrame, *,
 
     extract_identities: dict[str, tuple[str, Any]] = {}
     for record in extracts.itertuples(index=False):
-        file, locator = parse_raw_ref(record.raw_ref)
-        identity = canonical_raw_ref(file, locator)
+        identity = _occurrence_key(record.raw_ref, record.source_id)
         if identity in extract_identities:
             raise AbstractRebuildError("duplicate occurrence identity in extracts")
         extract_identities[identity] = (record.source, record.source_id)
@@ -236,15 +238,21 @@ def expand_mapping(mapping: pd.DataFrame, extracts: pd.DataFrame, *,
 def build_work_abstracts(expanded: pd.DataFrame, reconstructed: pd.DataFrame,
                          source_priority: Optional[Sequence[str]] = None) -> pd.DataFrame:
     """One selected abstract per work, using only contributors of that work."""
-    by_identity = {row.raw_ref: row for row in reconstructed.itertuples(index=False)}
+    by_identity = {}
+    for row in reconstructed.itertuples(index=False):
+        key = _occurrence_key(row.raw_ref, getattr(row, "source_id", None))
+        if key in by_identity:
+            raise AbstractRebuildError("duplicate occurrence identity in reconstructed abstracts")
+        by_identity[key] = row
     rows = []
     for work_id, group in expanded.groupby("work_id", sort=True):
         candidates = []
         for occ in group.itertuples(index=False):
-            recon = by_identity.get(occ.raw_ref)
+            key = _occurrence_key(occ.raw_ref, getattr(occ, "source_id", None))
+            recon = by_identity.get(key)
             if recon is None:
                 continue
-            candidates.append({"raw_ref": occ.raw_ref, "source": occ.source,
+            candidates.append({"raw_ref": key, "source": occ.source,
                                "status": recon.status, "abstract": recon.abstract})
         chosen = select_abstract(candidates, source_priority)
         rows.append({"work_id": work_id, **chosen, "contributors": len(group)})

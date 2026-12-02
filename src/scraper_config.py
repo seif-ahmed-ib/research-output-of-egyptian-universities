@@ -7,6 +7,7 @@ Reads the existing team config.yaml schema without changing shared config.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlparse
@@ -28,6 +29,7 @@ class ScraperSettings:
     min_interval: float = 1.0
     max_attempts: int = 4
     backoff: float = 2.0
+    max_retry_after_seconds: float | None = None
 
 
 def _section(mapping: Mapping[str, Any], name: str) -> Mapping[str, Any]:
@@ -45,7 +47,7 @@ def _number(value: Any, name: str, *, minimum: float,
     if integer and not isinstance(value, int):
         raise ScraperConfigError(f"'{name}' must be an integer")
 
-    if value < minimum:
+    if not isfinite(value) or value < minimum:
         raise ScraperConfigError(f"'{name}' must be at least {minimum}")
 
     return value
@@ -105,6 +107,10 @@ def settings_from_mapping(
         minimum=0,
     )
 
+    retry_after_limit = scraping.get("max_retry_after_seconds")
+    if retry_after_limit is not None:
+        retry_after_limit = float(_number(retry_after_limit, "scraping.max_retry_after_seconds", minimum=0))
+
     # max_retries means retries after the first request.
     return ScraperSettings(
         page_url=page_url,
@@ -113,6 +119,7 @@ def settings_from_mapping(
         min_interval=float(delay),
         max_attempts=int(retries) + 1,
         backoff=float(backoff),
+        max_retry_after_seconds=retry_after_limit,
     )
 
 

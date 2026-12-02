@@ -267,3 +267,49 @@ def test_validate_work_university_rules():
         A.validate_work_university(good, eligible_works={"W9"})
     with pytest.raises(A.AbstractRebuildError, match="unknown university"):
         A.validate_work_university(good, cleaned_universities={"U1"})
+
+
+@pytest.mark.parametrize("file", ["/etc/a", "C:/outside", "C:outside", r"\server\share", "//server/share",
+                                  "data/../outside", "data/./same", "data//a"])
+def test_raw_reference_rejects_noncanonical_paths(file):
+    from src.raw_ref import RawRefError, parse_raw_ref
+
+    with pytest.raises(RawRefError):
+        parse_raw_ref(json.dumps({"file": file, "locator": "works/row1"}))
+
+
+@pytest.mark.parametrize("metadata_on", ["extract", "mapping", "both"])
+def test_optional_identity_metadata_does_not_break_join(metadata_on):
+    raw = json.loads(ref("o/row1"))
+    extract_ref = dict(raw, source_id="W1") if metadata_on in {"extract", "both"} else raw
+    mapping_ref = dict(raw, source_id="W1") if metadata_on in {"mapping", "both"} else raw
+    extract = extracts_frame([{"source": "openalex", "source_id": "W1", "title": "T",
+                               "abstract_inverted_index": '{"research":[0]}', "raw_ref": json.dumps(extract_ref)}])
+    mapping = mapping_frame([{"source": "openalex", "source_id": "W1", "work_id": "WRK1",
+                              "raw_ref": json.dumps([mapping_ref])}])
+    expanded = A.expand_mapping(mapping, extract)
+    assert expanded.loc[0, "raw_ref"] == ref("o/row1")
+    assert A.build_work_abstracts(expanded, A.reconstruct_abstracts(extract)).loc[0, "abstract"] == "research"
+
+
+def test_metadata_contradictions_and_duplicate_occurrence_identity():
+    raw = json.loads(ref("o/row1"))
+    record = {"source": "openalex", "source_id": "W1", "title": "T",
+              "abstract_inverted_index": "{}", "raw_ref": json.dumps(raw)}
+    for wrong in ("W2", [], 3):
+        changed = dict(record, raw_ref=json.dumps(dict(raw, source_id=wrong)))
+        with pytest.raises(A.AbstractRebuildError, match="source_id"):
+            A.reconstruct_abstracts(extracts_frame([changed]))
+    with pytest.raises(A.AbstractRebuildError, match="duplicate occurrence"):
+        A.reconstruct_abstracts(extracts_frame([
+            record, dict(record, raw_ref=json.dumps(dict(raw, source_id="W1"))),
+        ]))
+    extract = extracts_frame([record])
+    row = {"source": "openalex", "source_id": "W1", "work_id": "WRK1"}
+    for contributors, message in [
+        ([dict(raw, source_id="W2")], "source_id"),
+        ([raw, dict(raw, source_id="W1")], "duplicate contributor"),
+    ]:
+        mapping = mapping_frame([dict(row, raw_ref=json.dumps(contributors))])
+        with pytest.raises(A.AbstractRebuildError, match=message):
+            A.expand_mapping(mapping, extract)

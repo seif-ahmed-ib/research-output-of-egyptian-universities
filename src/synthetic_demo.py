@@ -5,10 +5,11 @@ research topics -> mapping expansion -> one selected abstract per work ->
 university top terms. Every output is written through the demo guard into
 demo/member3/. Run from the project root:
 
-    python -m src.synthetic_demo
+    python -m src.synthetic_demo --project-root . --config config.yaml --demo-root <isolated-path>
 """
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -18,10 +19,8 @@ import pandas as pd
 from src import abstract_rebuilder as A
 from src import scraping as S
 from src import text_processing as T
-from src.output_guard import DEMO_ROOT, PROJECT_ROOT, guarded_output_path, write_synthetic_csv
+from src.output_guard import SyntheticPaths, write_demo_outputs
 
-INPUT_DIR = DEMO_ROOT / "input"
-OUTPUT_DIR = DEMO_ROOT / "output"
 HTML_REL = "demo/member3/input/wikipedia_synthetic.html"
 EXTRACT_REL = "demo/member3/input/openalex_synthetic.csv"
 TOP_N = 5
@@ -101,52 +100,63 @@ SYNTHETIC_HTML = """<html><body><div class="mw-parser-output">
 </div></body></html>"""
 
 
-def run(out_dir: Path = OUTPUT_DIR) -> dict:
-    INPUT_DIR.mkdir(parents=True, exist_ok=True)
-    html_path = PROJECT_ROOT / HTML_REL
-    html_path.write_text(SYNTHETIC_HTML, encoding="utf-8")
-    summary: dict = {"synthetic": True, "stopwords_version": T.STOPWORDS_VERSION, "top_n": TOP_N}
-
-    wiki_df, wiki_report = S.parse_snapshot(html_path.read_bytes(), rel_path=HTML_REL)
-    summary["wikipedia_rows"] = wiki_report.rows
-    summary["wikipedia_groups"] = wiki_report.group_counts
-    write_synthetic_csv(wiki_df, out_dir / "wikipedia_universities_synthetic.csv", synthetic=True,
-                        project_root=PROJECT_ROOT, demo_root=DEMO_ROOT)
-
+def run(out_dir: Path | None = None, *, project_root: Path, config_path: Path, demo_root: Path) -> dict:
+    context = SyntheticPaths.from_config(project_root, config_path, demo_root)
+    inputs = context.demo_root / "input"
+    outputs = (context.project_root / out_dir) if out_dir is not None else context.demo_root / "output"
+    destinations = context.preflight({
+        "html": inputs / "wikipedia_synthetic.html",
+        "extracts": inputs / "openalex_synthetic.csv",
+        "wiki": outputs / "wikipedia_universities_synthetic.csv",
+        "abstracts": outputs / "reconstructed_abstracts.csv",
+        "topics": outputs / "research_topics.csv",
+        "terms": outputs / "university_top_terms.csv",
+        "summary": outputs / "run_summary.json",
+    })
+    wiki_df, wiki_report = S.parse_snapshot(SYNTHETIC_HTML.encode("utf-8"), rel_path=HTML_REL)
     extracts = build_extracts()
-    write_synthetic_csv(extracts, INPUT_DIR / "openalex_synthetic.csv", synthetic=True,
-                        project_root=PROJECT_ROOT, demo_root=DEMO_ROOT)
-
     reconstructed = A.reconstruct_abstracts(extracts)
-    summary["reconstruction_status"] = reconstructed["status"].value_counts().to_dict()
-    write_synthetic_csv(reconstructed, out_dir / "reconstructed_abstracts.csv", synthetic=True,
-                        project_root=PROJECT_ROOT, demo_root=DEMO_ROOT)
-
     occurrences = extracts.assign(abstract=reconstructed["abstract"].values)
     topics, topic_summary = T.classify_occurrences(occurrences)
-    summary["topic_summary"] = topic_summary
-    write_synthetic_csv(topics, out_dir / "research_topics.csv", synthetic=True,
-                        project_root=PROJECT_ROOT, demo_root=DEMO_ROOT)
-
     expanded = A.expand_mapping(build_mapping(), extracts)
     works = A.build_work_abstracts(expanded, reconstructed)
     selection = works[["work_id", "status", "selected_raw_ref", "conflict", "fallback_used", "contributors"]]
-    summary["work_selection"] = selection.astype(object).where(selection.notna(), None).to_dict(orient="records")
-
     links = A.validate_work_university(build_links())
     top_terms, coverage = T.count_top_terms(links, works[["work_id", "abstract"]], top_n=TOP_N)
-    summary["top_terms_coverage"] = coverage
-    write_synthetic_csv(top_terms, out_dir / "university_top_terms.csv", synthetic=True,
-                        project_root=PROJECT_ROOT, demo_root=DEMO_ROOT)
-
-    summary_path = guarded_output_path(out_dir / "run_summary.json", synthetic=True,
-                                       project_root=PROJECT_ROOT, demo_root=DEMO_ROOT)
-    summary_path.parent.mkdir(parents=True, exist_ok=True)
-    summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
+    summary = {
+        "synthetic": True,
+        "synthetic_artifacts": sorted(path.name for path in destinations.values()),
+        "stopwords_version": T.STOPWORDS_VERSION,
+        "top_n": TOP_N,
+        "wikipedia_rows": wiki_report.rows,
+        "wikipedia_groups": wiki_report.group_counts,
+        "reconstruction_status": reconstructed["status"].value_counts().to_dict(),
+        "topic_summary": topic_summary,
+        "work_selection": selection.astype(object).where(selection.notna(), None).to_dict(orient="records"),
+        "top_terms_coverage": coverage,
+    }
+    write_demo_outputs(destinations, {
+        "html": SYNTHETIC_HTML,
+        "extracts": extracts,
+        "wiki": wiki_df,
+        "abstracts": reconstructed,
+        "topics": topics,
+        "terms": top_terms,
+        "summary": json.dumps(summary, ensure_ascii=False, indent=2, default=str) + "\n",
+    })
     return summary
 
 
+def add_path_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--project-root", type=Path, required=True)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--demo-root", type=Path, required=True)
+
+
 if __name__ == "__main__":
-    result = run()
+    parser = argparse.ArgumentParser(description="Run the isolated Phase 3 synthetic workflow")
+    add_path_arguments(parser)
+    args = parser.parse_args()
+    result = run(project_root=args.project_root, config_path=args.config, demo_root=args.demo_root)
     json.dump(result, sys.stdout, ensure_ascii=False, indent=2, default=str)
     print()

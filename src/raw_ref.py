@@ -2,12 +2,13 @@
 
 Draft shared contract. When M1's serializer is merged, replace the body of
 ``canonical_raw_ref`` with an import from M1 instead of keeping two production
-serializers. The contract is: compact JSON object with exactly the keys
-``file`` (project-relative, forward slashes) and ``locator``.
+serializers. Identity uses only ``file`` (project-relative, forward slashes)
+and ``locator``. Producers may also provide optional ``source_id`` metadata.
 """
 from __future__ import annotations
 
 import json
+from pathlib import PureWindowsPath
 from typing import Any
 
 
@@ -45,7 +46,7 @@ def canonical_raw_ref(file: str, locator: str) -> str:
     """Serialize (file, locator) as the canonical compact JSON cell."""
     if not isinstance(file, str) or not file.strip():
         raise RawRefError("file must be a non-blank string")
-    if "\\" in file or file.startswith("/"):
+    if "\\" in file or file.startswith("/") or PureWindowsPath(file).drive or "\x00" in file:
         raise RawRefError("file must be project-relative with forward slashes")
     if any(part in ("", ".", "..") for part in file.split("/")):
         raise RawRefError(f"file has empty or relative segments: {file!r}")
@@ -59,12 +60,31 @@ def canonical_raw_ref(file: str, locator: str) -> str:
     )
 
 
+def _validated_identity(obj: Any) -> tuple[str, str]:
+    if not isinstance(obj, dict) or not {"file", "locator"} <= obj.keys() or obj.keys() - {
+        "file", "locator", "source_id"
+    }:
+        raise RawRefError("raw_ref must have file and locator and may include source_id")
+    canonical_raw_ref(obj["file"], obj["locator"])
+    source_id = obj.get("source_id")
+    if source_id is not None and (not isinstance(source_id, str) or not source_id.strip()):
+        raise RawRefError("raw_ref source_id must be a non-blank string or null")
+    return obj["file"], obj["locator"]
+
+
 def parse_raw_ref(value: str) -> tuple[str, str]:
-    """Return (file, locator) from a canonical raw_ref cell; validates strictly."""
+    """Return the validated occurrence identity (file, locator)."""
     if not isinstance(value, str):
         raise RawRefError("raw_ref must be a JSON string")
-    obj = strict_json_loads(value)
-    if not isinstance(obj, dict) or set(obj) != {"file", "locator"}:
-        raise RawRefError("raw_ref must be an object with exactly file and locator")
-    canonical_raw_ref(obj["file"], obj["locator"])  # validates types/paths
-    return obj["file"], obj["locator"]
+    return _validated_identity(strict_json_loads(value))
+
+
+def occurrence_key(value: Any, *, source_id: str | None) -> str:
+    """Canonicalize a JSON cell or contributor object against its enclosing source ID."""
+    if isinstance(value, str):
+        value = strict_json_loads(value)
+    file, locator = _validated_identity(value)
+    metadata_id = value.get("source_id")
+    if metadata_id is not None and metadata_id != source_id:
+        raise RawRefError("raw_ref source_id contradicts the enclosing source_id")
+    return canonical_raw_ref(file, locator)

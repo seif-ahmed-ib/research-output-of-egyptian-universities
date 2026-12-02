@@ -12,8 +12,10 @@ the hash AND the shared manifest registers that file with that hash.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import logging
+import math
 import os
 import re
 import sys
@@ -21,6 +23,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urljoin
@@ -30,7 +33,7 @@ import pandas as pd
 import requests
 from bs4 import BeautifulSoup, Tag
 
-from src.output_guard import OutputGuardError, write_synthetic_csv
+from src.output_guard import SyntheticPaths, write_demo_outputs
 from src.raw_ref import canonical_raw_ref
 from src.scraper_config import PAGE_URL, ScraperConfigError, ScraperSettings, load_settings
 from src.scraper_config import ROBOTS_URL as ROBOTS_URL  # explicit re-export (used by tests)
@@ -124,6 +127,23 @@ class RequestPacer:
         self._sleep(seconds)
 
 
+def _retry_after_seconds(value: Optional[str]) -> int | float:
+    if not value:
+        return 0
+    value = value.strip()
+    if re.fullmatch(r"[0-9]+", value):
+        significant_digits = value.lstrip("0")
+        # Delays beyond the sleep API's range must never trigger an early retry.
+        return int(significant_digits or "0") if len(significant_digits) <= 18 else float("inf")
+    try:
+        retry_at = parsedate_to_datetime(value)
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        return max(0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _get_with_retries(session: requests.Session, pacer: RequestPacer, url: str,
                       settings: Optional[ScraperSettings] = None) -> requests.Response:
     """Bounded retries for 429/5xx and connection errors only. Never retries 403 or robots denial."""
@@ -135,7 +155,16 @@ def _get_with_retries(session: requests.Session, pacer: RequestPacer, url: str,
             response = session.get(url, timeout=timeout)
             if response.status_code in RETRYABLE_STATUS and attempt < max_attempts:
                 logger.warning("HTTP %s from %s; retry %d/%d", response.status_code, url, attempt, max_attempts)
-                pacer.pause(backoff * attempt)
+                server_delay = _retry_after_seconds(response.headers.get("Retry-After"))
+                limit = cfg.max_retry_after_seconds
+                if not math.isfinite(server_delay):
+                    raise requests.HTTPError("Retry-After exceeds the supported delay", response=response)
+                if limit is not None and server_delay > limit:
+                    raise requests.HTTPError("Retry-After exceeds the configured limit", response=response)
+                try:
+                    pacer.pause(max(backoff * attempt, server_delay))
+                except OverflowError as exc:
+                    raise requests.HTTPError("Retry-After exceeds the supported delay", response=response) from exc
                 continue
             response.raise_for_status()
             return response
@@ -168,6 +197,7 @@ class Snapshot:
     retrieved_at_utc: Optional[str]
     provenance_status: str
     body: bytes = field(repr=False)
+    source_url: str = PAGE_URL
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -200,48 +230,105 @@ def download_snapshot(*, project_root: Path = PROJECT_ROOT, raw_dir: Optional[Pa
     cfg = settings or ScraperSettings()
     contact = validate_contact_email(os.environ.get(CONTACT_ENV_VAR))
     user_agent = build_user_agent(contact)
-    session = session or requests.Session()
-    session.headers["User-Agent"] = user_agent
-    pacer = pacer or RequestPacer(cfg.min_interval)
+    owns_session = session is None
+    if session is None:
+        session = requests.Session()
+    try:
+        session.headers["User-Agent"] = user_agent
+        pacer = pacer or RequestPacer(cfg.min_interval)
+        check_robots(session, pacer, user_agent, cfg)
+        response = _get_with_retries(session, pacer, cfg.page_url, cfg)
+        body = response.content
+        retrieved = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
 
-    check_robots(session, pacer, user_agent, cfg)
-    response = _get_with_retries(session, pacer, cfg.page_url, cfg)
-    body = response.content
-    retrieved = now or datetime.now(timezone.utc)
-
-    target_dir = Path(raw_dir or (Path(project_root) / "data" / "raw" / "wikipedia"))
-    target_dir.mkdir(parents=True, exist_ok=True)
-    path = target_dir / f"{SNAPSHOT_PREFIX}__{retrieved.strftime('%Y%m%dT%H%M%SZ')}.html"
-    with open(path, "xb") as handle:
-        handle.write(body)
-    return Snapshot(rel_path=_rel(path, project_root), sha256=sha256_bytes(body),
-                    retrieved_at_utc=iso_utc(retrieved), provenance_status="downloaded", body=body)
+        target_dir = Path(raw_dir or (Path(project_root) / "data" / "raw" / "wikipedia"))
+        path = target_dir / f"{SNAPSHOT_PREFIX}__{retrieved.strftime('%Y%m%dT%H%M%SZ')}.html"
+        rel_path = _rel(path, project_root)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        with open(path, "xb") as handle:
+            handle.write(body)
+        return Snapshot(rel_path, sha256_bytes(body), iso_utc(retrieved), "downloaded", body, cfg.page_url)
+    finally:
+        if owns_session:
+            session.close()
 
 
 def read_manifest(manifest_path: Path = MANIFEST_PATH) -> pd.DataFrame:
     if not Path(manifest_path).exists():
         return pd.DataFrame(columns=MANIFEST_COLUMNS, dtype=str)
-    return pd.read_csv(manifest_path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    try:
+        with Path(manifest_path).open(encoding="utf-8-sig", newline="") as handle:
+            reader = csv.reader(handle, strict=True)
+            columns = next(reader, [])
+            required = {"file", "source_url", "retrieved_at_utc", "sha256"}
+            if not required <= set(columns) or len(set(columns)) != len(columns):
+                raise SnapshotIntegrityError("Manifest is missing required columns or has duplicate columns")
+            records = []
+            for record in reader:
+                if not record:
+                    continue
+                if len(record) != len(columns):
+                    raise SnapshotIntegrityError(f"Invalid manifest record at line {reader.line_num}")
+                records.append(record)
+    except (OSError, csv.Error, UnicodeError) as exc:
+        raise SnapshotIntegrityError(f"Cannot read manifest: {manifest_path}") from exc
+    return pd.DataFrame(records, columns=columns, dtype=str)
 
 
 def load_verified_snapshot(path: Path, *, expected_sha256: str, project_root: Path = PROJECT_ROOT,
-                           manifest_path: Path = MANIFEST_PATH) -> Snapshot:
-    """Reuse a cached snapshot WITHOUT network, only if hash and registration match."""
-    rel = _rel(path, project_root)
-    body = Path(path).read_bytes()
-    actual = sha256_bytes(body)
-    if actual != expected_sha256:
-        raise SnapshotIntegrityError(f"SHA256 mismatch for {rel}: expected {expected_sha256}, got {actual}")
+                           manifest_path: Optional[Path] = None) -> Snapshot:
+    """Verify a unique project-relative registration, acquisition time and exact bytes offline."""
+    root = Path(project_root).resolve()
+    if manifest_path is None:
+        manifest_path = root / "data" / "raw" / "MANIFEST.csv"
+    path = Path(path).resolve()
+    try:
+        rel = _rel(path, root)
+        canonical_raw_ref(rel, "snapshot")
+    except ValueError as exc:
+        raise SnapshotIntegrityError("Snapshot must be contained in the project") from exc
+    if rel == f"data/raw/wikipedia/{SNAPSHOT_PREFIX}.html" or (
+        Path(manifest_path).resolve() == root / "data/raw/wikipedia/MANIFEST.csv"
+    ):
+        raise SnapshotIntegrityError("Legacy Wikipedia evidence cannot verify a snapshot")
     manifest = read_manifest(manifest_path)
-    rows = manifest[(manifest["file"] == rel) & (manifest["sha256"] == actual)]
+    matches = []
+    for file in manifest["file"]:
+        try:
+            canonical_raw_ref(file, "snapshot")
+            candidate = (root / file).resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise SnapshotIntegrityError(f"Invalid manifest file: {file!r}") from exc
+        matches.append(candidate == path)
+    rows = manifest.loc[matches]
     if rows.empty:
-        raise SnapshotIntegrityError(f"{rel} with this hash is not registered in the shared manifest")
-    if len(rows) > 1:
+        raise SnapshotIntegrityError(f"{rel} is not registered in the shared manifest")
+    if len(rows) != 1:
         raise SnapshotIntegrityError(f"{rel} is registered more than once")
-    registered = rows.iloc[0]["retrieved_at_utc"]
-    if is_valid_utc_timestamp(registered):
-        return Snapshot(rel, actual, registered, "verified_registered", body)
-    return Snapshot(rel, actual, None, "timestamp_unresolved", body)
+    record = rows.iloc[0]
+    if record["file"] != rel:
+        raise SnapshotIntegrityError(f"Manifest snapshot path is an alias for {rel}")
+    if not re.fullmatch(r"[a-fA-F0-9]{64}", expected_sha256) or (
+        record["sha256"].lower() != expected_sha256.lower()
+    ):
+        raise SnapshotIntegrityError(f"Manifest SHA256 mismatch for {rel}")
+    registered = record["retrieved_at_utc"]
+    if not is_valid_utc_timestamp(registered):
+        raise SnapshotIntegrityError(f"Invalid or unresolved acquisition time for {rel}")
+    row_count = record.get("rows", "")
+    if row_count and not re.fullmatch(r"[0-9]+", row_count):
+        raise SnapshotIntegrityError(f"Invalid manifest rows for {rel}")
+    source_url = record["source_url"]
+    if not re.fullmatch(r"https?://[^/\s]+(?:/[^\s]*)?", source_url):
+        raise SnapshotIntegrityError(f"Invalid manifest source_url for {rel}")
+    try:
+        body = path.read_bytes()
+    except OSError as exc:
+        raise SnapshotIntegrityError(f"Cannot read snapshot: {rel}") from exc
+    actual = sha256_bytes(body)
+    if actual != expected_sha256.lower():
+        raise SnapshotIntegrityError(f"SHA256 mismatch for {rel}: expected {expected_sha256}, got {actual}")
+    return Snapshot(rel, actual, registered, "verified_registered", body, source_url)
 
 
 # --------------------------------------------------------------------------
@@ -428,18 +515,19 @@ def parse_snapshot(body: bytes, *, rel_path: str, source_url: str = PAGE_URL) ->
     ambiguous: list[dict] = []
     section: Optional[str] = None
     group = "Unknown"
+    active_groups: dict[int, str] = {}
 
     for element in content.find_all(["h2", "h3", "h4", "table", "ul", "ol"]):
         if _has_ancestor(element, {"table", "ul", "ol"}):
             continue
         if element.name in {"h2", "h3", "h4"}:
-            text = clean_visible_text(element)
-            section = text
-            found = group_from_section(text)
-            if element.name == "h2":
-                group = found
-            elif found != "Unknown":
-                group = found
+            section = clean_visible_text(element)
+            level = int(element.name[1])
+            active_groups = {parent: value for parent, value in active_groups.items() if parent < level}
+            found = group_from_section(section)
+            if found != "Unknown":
+                active_groups[level] = found
+            group = next(reversed(active_groups.values()), "Unknown")
             continue
         if element.name == "table":
             records.extend(parse_table(
@@ -538,6 +626,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     parse = sub.add_parser("parse", help="Offline: parse a verified snapshot (no network)")
     parse.add_argument("--snapshot", type=Path, required=True)
     parse.add_argument("--sha256", required=True, help="expected SHA256 of the snapshot bytes")
+    parse.add_argument("--manifest", type=Path)
+    parse.add_argument("--config", type=Path)
+    parse.add_argument("--demo-root", type=Path)
     parse.add_argument("--out", type=Path, default=OUTPUT_CSV)
     parse.add_argument("--synthetic", action="store_true",
                        help="skip manifest verification; output must go under demo/member3")
@@ -564,13 +655,16 @@ def main(argv: Optional[list[str]] = None) -> int:
                 raise SnapshotIntegrityError("SHA256 mismatch")
             rel = args.snapshot.resolve().relative_to(PROJECT_ROOT).as_posix() if args.snapshot.resolve().is_relative_to(PROJECT_ROOT) else args.snapshot.name
             df, report = parse_snapshot(body, rel_path=rel)
-            write_synthetic_csv(df, args.out, synthetic=True)
+            context = SyntheticPaths.from_config(PROJECT_ROOT, args.config, args.demo_root)
+            destinations = context.preflight({"wikipedia": args.out}, read_only=(args.snapshot,))
+            write_demo_outputs(destinations, {"wikipedia": df})
         else:
-            snapshot = load_verified_snapshot(args.snapshot, expected_sha256=args.sha256)
-            df, report = parse_snapshot(snapshot.body, rel_path=snapshot.rel_path)
+            snapshot = load_verified_snapshot(args.snapshot, expected_sha256=args.sha256,
+                                              project_root=PROJECT_ROOT, manifest_path=args.manifest)
+            df, report = parse_snapshot(snapshot.body, rel_path=snapshot.rel_path, source_url=snapshot.source_url)
             write_csv_atomic(df, args.out)
             logger.info("provenance=%s retrieved_at_utc=%s", snapshot.provenance_status, snapshot.retrieved_at_utc)
-    except (ScraperConfigError, SnapshotIntegrityError, RobotsDenied, OutputGuardError, RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         logger.error("%s", exc)
         return 2
     _report_summary(report)

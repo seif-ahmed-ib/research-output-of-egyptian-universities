@@ -35,6 +35,7 @@ def test_values_are_read_from_team_config():
         },
         "scraping": {
             "delay_seconds": 2,
+            "max_retry_after_seconds": 60,
         },
     }
 
@@ -45,6 +46,7 @@ def test_values_are_read_from_team_config():
     assert cfg.min_interval == 2.0
     assert cfg.max_attempts == 4
     assert cfg.backoff == 4.0
+    assert cfg.max_retry_after_seconds == 60
 
 
 @pytest.mark.parametrize(
