@@ -77,18 +77,19 @@ New-Item -ItemType Directory -Force -Path 'reports/member1_v5_local_staging' | O
 New-Item -ItemType Directory -Force -Path 'reports/member1_v5_ror_profile' | Out-Null
 & $py -B -m scripts.member1.reusable_profile `
   --input data/interim/ror_egyptian_organizations.csv --label ROR `
-  --stage before --keys ror_id `
+  --stage before --provenance real --keys ror_id `
   --json-cols aliases acronyms organization_type relationships `
   --output-dir reports/member1_v5_ror_profile
 
 # Synthetic same-source before/after example for M5.
-New-Item -ItemType Directory -Force -Path 'reports/member1_v5_synthetic_profile' | Out-Null
+New-Item -ItemType Directory -Force -Path '../Member1_V5_Synthetic_Profile_NEW' | Out-Null
 & $py -B -m scripts.member1.reusable_profile `
   --input tests/fixtures/member1_v5/synthetic_openalex_before.csv `
   --after tests/fixtures/member1_v5/synthetic_openalex_after.csv `
-  --label synthetic_OpenAlex --stage synthetic_before --keys work_id `
+  --label synthetic_OpenAlex --stage synthetic_before --provenance synthetic `
+  --official-reports-dir reports --keys work_id `
   --numeric citation_count --dates publication_date --json-cols authorships `
-  --output-dir reports/member1_v5_synthetic_profile
+  --output-dir ../Member1_V5_Synthetic_Profile_NEW
 ```
 
 Run staging commands only against fresh **empty** folders, not old output directories. Future real downstream profiling is performed by M6 when M2/M3/M4 data becomes available. Keep staging results local, not in the PR unless agreed.
@@ -104,6 +105,76 @@ Run staging commands only against fresh **empty** folders, not old output direct
 ## Optional one-command acceptance evidence
 
 After applying the V5 patch, run from the repository root against a **new** stage:
-`python -B -m scripts.member1.v5_acceptance --staging-dir reports/member1_v5_staging --evidence docs/member1_v5_execution_evidence.md`
+`python -B -m scripts.member1.v5_targeted_acceptance --stage ../Member1_V5_Targeted_Stage_NEW --evidence docs/member1_v5_targeted_execution_evidence.md`
 
 This records full combined tests, SHA256 checks, fresh ROR extraction, repeat verification, verified staged report, and real-vs-synthetic profiling results without changing any official source files. Do not commit staging outputs, only the intended Member 1 documentation and code.
+
+## V5-A01–A05 targeted acceptance addendum
+
+This narrow follow-up applies to the independently reviewed `ef69782` baseline
+and **does not alter** the pinned ROR zip, university decisions or candidate CSV.
+PR #6 is held for Member 6's independent focused review; a local test pass
+is not merge approval. The earlier **251 passed** remains the historical V5
+baseline, not the post-correction test count.
+
+| Finding | M1 fix and coverage |
+|---|---|
+| V5-A01 | `src/files.py`: validates every existing MANIFEST row and raw hash, including unrelated rows, before reuse or append. Six columns, canonical path, source URL, offset-aware timestamp, SHA, nullable nonnegative integer `rows`, uniqueness and valid bytes. Atomic sequential writes. |
+| V5-A02 | `canonical_raw_ref(file_path, locator, source_id=None, project_root=None)` accepts ROR `filename.json#/0` and HTML `table1/row1`, with compact sorted JSON and project-relative file; invalid/outside-root rejected. |
+| V5-A03 | `university_review_check.audit` enforces exact ordered ten-column schema imported from `scripts.member1.extraction_check.COLUMNS` before full row comparisons; optimized verified reporter also rejects missing/duplicate/extra columns. |
+| V5-A04 | Generic profile excludes nonfinite numeric data, emits strictly valid JSON (`allow_nan=False`), accepts mixed ISO calendar/offset-aware UTC timestamps (`format="mixed"`, naive date = midnight UTC), and uses JSON null for unavailable ranges. |
+| V5-A05 | One run-level `provenance="real"` or `"synthetic"`, shared by before/after/comparison. Legacy callers without an explicit argument infer the mode ONCE, not separately per side. Synthetic output is rejected inside the `config.yaml` official `paths.reports` root, aliases/descendants, and any extra supplied protected root. Outputs must be pre-created empty directories. |
+
+### Shared M2/M3 raw_ref API (explicit project_root)
+
+```python
+from pathlib import Path
+from src.files import canonical_raw_ref, register_manifest_record
+root = Path.cwd().resolve()
+html_path = root / "data/raw/wikipedia/cached_2026.html"
+# After M3 saves immutable HTML bytes using save_raw_snapshot_bytes:
+ref = canonical_raw_ref(html_path, "table1/row1", project_root=root)
+# Output JSON: {"file":"data/raw/wikipedia/cached_2026.html","locator":"table1/row1"}
+# For ROR: canonical_raw_ref("data/raw/ror/v2.16.zip", "ror.json#/939", source_id=ror_id, project_root=root)
+```
+
+The HTML table/row indexes are 1-based positive integers; ZIP JSON array
+indexes are 0-based. Both are immutable **file + locator** identities. M3
+implements HTML extraction and M6 reviews integration; M1 does not modify
+other members' modules. Manifest registration is sequential, not concurrency-safe.
+
+### Generic profiler interface for M5/M6
+
+```python
+from scripts.member1.reusable_profile import run
+# Create a fresh, empty output directory OUT outside reports/ first.
+result = run(input_csv, "synthetic_OpenAlex", "synthetic_before", OUT,
+    keys=["work_id"], numeric=["citation_count"], dates=["publication_date"],
+    after_csv=after_csv, provenance="synthetic", official_reports_dir="reports")
+```
+
+CLI requires `--provenance real|synthetic`; synthetic examples must use an
+isolated output directory **outside** configured official reports. Prefer an
+outside-repo location (for example `../Member1_V5_Synthetic_Profile_NEW`).
+ROR-only profiling: `--provenance real`. Numeric `inf`, `-inf`, and textual
+invalids are invalid; blank entries are missing, not invalid. Mixed ISO
+`YYYY-MM-DD` and ISO 8601 datetime with `Z` or offset are normalized to UTC.
+
+### Verify the five corrections
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+& $py -B -m pytest -q -p no:cacheprovider tests/test_member1_v5_targeted.py
+& $py -B -m pytest -q -p no:cacheprovider
+& $py -m pip check
+& $py -B -m scripts.member1.v5_targeted_acceptance `
+  --stage "../Member1_V5_Targeted_Stage_NEW" `
+  --evidence "docs/member1_v5_targeted_execution_evidence.md"
+```
+
+This acceptance runner records **actual** Windows/Python 3.11 test counts,
+optimized reporter checks, pinned archive SHA before/after, fresh offline ROR
+and candidate generation, repeat-run, verified staged report and real/synthetic
+profiles, without touching committed ROR data. The new evidence file is only
+created after every check succeeds. Prior `docs/member1_v5_execution_evidence.md`
+remains historical V5 evidence. See the new targeted evidence for current results.

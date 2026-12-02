@@ -851,3 +851,22 @@ in `docs/member1_phase1_walkthrough_final.md`, and test results in
 `docs/member1_run_evidence_final.md`. A generated report must be regenerated
 from data rather than manually rewriting numbers. M6 owns shared README,
 contracts, official reports and downstream integration.
+
+## V5-A01–A05 targeted acceptance addendum
+
+**2026-12-02 — Follow-up after independent review of commit `ef69782`, PR #6.**
+All 251 baseline tests and pinned ROR reproduction had passed. The leader's
+new isolated edge-case review identified five issues; code changes were scoped
+only to Member 1 and existing ROR data were preserved:
+
+- V5-A01: reject unrelated malformed MANIFEST rows before registration/reuse.
+- V5-A02: serialize shared HTML table/row raw references as well as ROR ZIP locators.
+- V5-A03: enforce all ten canonical candidate columns before verified reporting.
+- V5-A04: reject nonfinite numeric values, strict JSON, mixed ISO UTC dates.
+- V5-A05: uniform per-run provenance; protect official reports against synthetic writes.
+
+Added isolated regression fixtures, acceptance runner and updated M2/M3/M5/M6
+handoff. No new ROR acquisition, university scope change, or team-owned module
+edit. The current run evidence is `docs/member1_v5_targeted_execution_evidence.md`
+(created exclusively after full checks pass), while the V5 251-test file remains
+historical. PR #6 awaits Member 6 independent review and merge decision.

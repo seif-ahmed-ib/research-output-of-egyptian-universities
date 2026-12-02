@@ -222,3 +222,13 @@ API signatures for M2/M3, and reproduction commands are in
 `docs/member1_v5_final_handoff.md`. ROR facts are real; future-source
 examples are explicitly synthetic. **This does not claim that the V5
 corrections were pushed or merged into `main`.**
+
+## V5-A01–A05 targeted acceptance addendum
+
+The previously recorded 251 passing tests predate these five additional
+independent edge-case findings. The **actual** new Windows/Python 3.11 run,
+including focused suite, full suite, optimizer cases, strict JSON consumers,
+ROR raw SHA before/after and isolated regeneration, is captured by the
+exclusive-new `docs/member1_v5_targeted_execution_evidence.md` generated
+by `scripts/member1/v5_targeted_acceptance.py` after every check succeeds.
+The previous `docs/member1_v5_execution_evidence.md` is retained as historical.

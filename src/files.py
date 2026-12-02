@@ -3,6 +3,8 @@
 from pathlib import Path, PureWindowsPath
 import hashlib
 import json
+import re
+from urllib.parse import urlsplit
 import csv
 import os
 import tempfile
@@ -42,9 +44,19 @@ def canonical_project_path(path, project_root=None, allowed_subdir=None):
 
 
 def canonical_raw_ref(file_path, locator, source_id=None, project_root=None):
-    """Stable JSON reference with ZIP member and JSON array-index locator."""
-    if not isinstance(locator, str) or "#/" not in locator:
-        raise ValueError("Expected a JSON ZIP locator, such as ror.json#/5")
+    """Canonical JSON raw_ref for ROR ZIP JSON indices or HTML table/row.
+
+    Accepted locators: ``archive.json#/0`` (also nested ZIP members) and
+    ``table1/row1`` (positive, 1-based HTML table and row indexes).
+    Pass an explicit project_root for every shared-consumer call.
+    """
+    is_zip_json = (isinstance(locator, str) and
+                   re.fullmatch(r"[A-Za-z0-9_.\-/]+\.json#/(?:0|[1-9][0-9]*)", locator) and
+                   all(part not in ("", ".", "..") for part in locator.split("#/")[0].split("/")))
+    is_html = (isinstance(locator, str) and
+               re.fullmatch(r"table[1-9][0-9]*/row[1-9][0-9]*", locator))
+    if not (is_zip_json or is_html):
+        raise ValueError("Invalid raw_ref locator: expected file.json#/index or tableN/rowN")
     ref = {"file": canonical_project_path(file_path, project_root), "locator": locator}
     if source_id is not None:
         ref["source_id"] = str(source_id)
@@ -61,27 +73,48 @@ def _utc_timestamp(value):
         raise ValueError("retrieved_at_utc must be an offset-aware UTC timestamp") from exc
 
 
-def register_manifest_record(manifest_path, record, project_root):
-    """Sequential single-writer atomic MANIFEST insert / idempotent reuse.
+def _validated_manifest_row(row, project_root, *, existing):
+    """Validate the entire six-column row; never repair existing evidence."""
+    if not isinstance(row, dict) or set(row) != set(MANIFEST_COLUMNS):
+        raise ValueError("Malformed MANIFEST row or missing six-column schema")
+    if any(value is None for value in row.values()):
+        raise ValueError("Malformed MANIFEST row: required fields are absent")
+    normalized = {column: str(row[column]) for column in MANIFEST_COLUMNS}
+    file_name = canonical_project_path(normalized["file"], project_root, "data/raw")
+    if existing and normalized["file"] != file_name:
+        raise ValueError("Existing MANIFEST path is not canonical project-relative POSIX")
+    if file_name.endswith("/.gitkeep") or file_name == "data/raw/.gitkeep":
+        raise ValueError("Do not register .gitkeep as a raw snapshot")
+    normalized["file"] = file_name
+    url = normalized["source_url"]
+    parsed_url = urlsplit(url)
+    if url != url.strip() or parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+        raise ValueError("Invalid MANIFEST source_url")
+    _utc_timestamp(normalized["retrieved_at_utc"])
+    digest = normalized["sha256"]
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+        raise ValueError("Invalid MANIFEST sha256")
+    normalized["sha256"] = digest.lower()
+    # rows is nullable in the shared data contract; non-null is an integer >= 0.
+    if normalized["rows"] and not re.fullmatch(r"(?:0|[1-9][0-9]*)", normalized["rows"]):
+        raise ValueError("MANIFEST rows must be blank or a nonnegative integer")
+    # Do not rewrite original acquisition metadata on same-path reuse.
+    if not existing:
+        normalized["retrieved_at_utc"] = _utc_timestamp(normalized["retrieved_at_utc"])
+    return normalized
 
-    Never alters the registered metadata for a previously recorded path.
-    Does not provide concurrent-writer locking; M6 coordinates callers.
+
+def register_manifest_record(manifest_path, record, project_root):
+    """Single-writer registration; validate *all* existing evidence before reuse.
+
+    Updates use a same-directory temporary file + os.replace. No concurrency
+    guarantee: Member 6 must coordinate sequential registration by the team.
     """
     path = Path(manifest_path)
     if path.is_symlink() or not path.parent.is_dir():
         raise ValueError("Manifest must have an existing, non-symlink parent")
-    if set(record) != set(MANIFEST_COLUMNS):
-        raise ValueError("Incorrect MANIFEST columns")
-    entry = {key: str(record[key]) for key in MANIFEST_COLUMNS}
-    entry["file"] = canonical_project_path(entry["file"], project_root, "data/raw")
-    if entry["file"].endswith("/.gitkeep") or entry["file"].endswith(".gitkeep"):
-        raise ValueError("Do not register .gitkeep as a raw file")
-    entry["retrieved_at_utc"] = _utc_timestamp(entry["retrieved_at_utc"])
-    if len(entry["sha256"]) != 64 or any(c not in "0123456789abcdef" for c in entry["sha256"].lower()):
-        raise ValueError("Invalid SHA256")
-    entry["sha256"] = entry["sha256"].lower()
-    if not entry["rows"].isdigit():
-        raise ValueError("Manifest rows must be a nonnegative integer")
+    root = Path(project_root).resolve()
+    entry = _validated_manifest_row(record, root, existing=False)
     existing = []
     if path.is_file():
         with path.open("r", encoding="utf-8-sig", newline="") as stream:
@@ -90,23 +123,25 @@ def register_manifest_record(manifest_path, record, project_root):
                 raise ValueError("Existing MANIFEST header is invalid")
             existing = list(reader)
     seen = set()
+    previous = None
     for row in existing:
-        if None in row or set(row) != set(MANIFEST_COLUMNS):
-            raise ValueError("Malformed existing MANIFEST entry")
-        file_name = canonical_project_path(row["file"], project_root, "data/raw")
+        checked = _validated_manifest_row(row, root, existing=True)
+        file_name = checked["file"]
         if file_name in seen:
             raise ValueError("Duplicate MANIFEST path")
         seen.add(file_name)
+        raw = root / file_name
+        if raw.is_symlink() or not raw.is_file() or sha256_file(raw) != checked["sha256"]:
+            raise ValueError("Existing MANIFEST raw file/hash integrity mismatch")
         if file_name == entry["file"]:
-            if row["sha256"].lower() != entry["sha256"]:
-                raise ValueError("Conflicting hash for registered raw snapshot")
-            # Existing acquisition metadata is authoritative, including historic estimates.
-            raw = Path(project_root) / entry["file"]
-            if not raw.is_file() or sha256_file(raw) != entry["sha256"]:
-                raise ValueError("Registered raw file does not match existing hash")
-            return False
-    raw = Path(project_root) / entry["file"]
-    if not raw.is_file() or sha256_file(raw) != entry["sha256"]:
+            previous = checked
+    # Any malformed unrelated entry has already failed, before any reuse/append.
+    if previous is not None:
+        if previous["sha256"] != entry["sha256"]:
+            raise ValueError("Conflicting hash for registered raw snapshot")
+        return False
+    raw = root / entry["file"]
+    if raw.is_symlink() or not raw.is_file() or sha256_file(raw) != entry["sha256"]:
         raise ValueError("Raw file missing or does not match manifest hash")
     fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".part", dir=path.parent)
     temp = Path(temp_name)

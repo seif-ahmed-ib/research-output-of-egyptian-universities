@@ -30,6 +30,8 @@ def run(stage_dir, evidence):
     cwd=Path.cwd().resolve()
     stage=Path(stage_dir)
     ev=Path(evidence)
+    if Path("reports").resolve() in stage.resolve().parents or stage.resolve() == Path("reports").resolve():
+        raise ValueError("V5 acceptance staging must be outside official reports, e.g. data/interim/member1_v5_new_stage")
     if stage.is_symlink() or stage.exists():
         raise FileExistsError("Choose a new staging path, never reuse existing")
     if ev.is_symlink() or ev.exists():
@@ -59,14 +61,15 @@ def run(stage_dir, evidence):
     real.mkdir(exist_ok=False)
     runs["Real ROR profiler"] = cmd("Real ROR profiler", "-B", "-m", "scripts.member1.reusable_profile",
         "--input", "data/interim/ror_egyptian_organizations.csv", "--label", "ROR",
-        "--stage", "before", "--keys", "ror_id", "--json-cols",
+        "--stage", "before", "--provenance", "real", "--keys", "ror_id", "--json-cols",
         "aliases", "acronyms", "organization_type", "relationships", "--output-dir", str(real))
     synt=stage / "synthetic_profile"
     synt.mkdir(exist_ok=False)
     runs["Synthetic before/after profiler"] = cmd("Synthetic before/after profiler", "-B", "-m", "scripts.member1.reusable_profile",
         "--input", "tests/fixtures/member1_v5/synthetic_openalex_before.csv",
         "--after", "tests/fixtures/member1_v5/synthetic_openalex_after.csv",
-        "--label", "synthetic_OpenAlex", "--stage", "synthetic_before", "--keys", "work_id",
+        "--label", "synthetic_OpenAlex", "--stage", "synthetic_before", "--provenance", "synthetic",
+        "--official-reports-dir", "reports", "--keys", "work_id",
         "--numeric", "citation_count", "--dates", "publication_date", "--json-cols", "authorships",
         "--output-dir", str(synt))
     after_sha=sha256_file(DEFAULT_ZIP)

@@ -212,3 +212,15 @@ reusable capability for future Member 6 use, *not* real downstream results.
 11 manifest checks, 293 Egyptian organizations, 72 provisional accepted,
 219 excluded, 2 still pending; unchanged SHA256. Data-contract fields,
 review decisions and report values are unchanged by the V5 code patch.
+
+## V5-A01–A05 targeted acceptance addendum
+
+For the latest five-case fixes and Member 3 HTML locator example, see
+`docs/member1_v5_final_handoff.md`. The strict JSON profiler now uses
+`--provenance real|synthetic`; the synthetic output must be a fresh empty
+folder **outside** the official reports directory (and its aliases).
+Use `python -B -m scripts.member1.v5_targeted_acceptance` with a new stage
+outside Git to run focused/full tests, optimized report checks, raw ZIP hash,
+regeneration/repeat, and real/synthetic profiles. It writes the new independent
+run record `docs/member1_v5_targeted_execution_evidence.md` only on success.
+Historical V5 ROR outputs and 251 tests are a baseline, not the new result.

@@ -9,6 +9,8 @@ Round 21 applies the scope rules; unresolved entity-specific evidence remains vi
 from pathlib import Path
 import argparse
 
+from scripts.member1.extraction_check import COLUMNS as ROR_COLUMNS
+
 import pandas as pd
 
 
@@ -16,6 +18,10 @@ def audit(organizations_path, review_path, accepted_draft_path):
     organizations = pd.read_csv(organizations_path, dtype="string")
     review = pd.read_csv(review_path, dtype="string")
     draft = pd.read_csv(accepted_draft_path, dtype="string")
+    # pandas mangles duplicate headers (e.g. ror_id.1). An exact ordered
+    # schema check rejects missing, extra, duplicate and renamed columns.
+    if list(draft.columns) != list(ROR_COLUMNS):
+        raise ValueError("Candidate schema must have exactly the canonical ten columns")
 
     if not all(dataset["ror_id"].is_unique for dataset in (organizations, review, draft)):
         raise ValueError("Duplicate university review IDs")
@@ -30,7 +36,7 @@ def audit(organizations_path, review_path, accepted_draft_path):
         raise ValueError("Accepted candidate IDs differ from explicit decisions")
 
     source_rows = organizations.loc[
-        organizations["ror_id"].isin(expected_ids), draft.columns
+        organizations["ror_id"].isin(expected_ids), ROR_COLUMNS
     ].sort_values("ror_id").reset_index(drop=True)
     draft_rows = draft.sort_values("ror_id").reset_index(drop=True)
     if not source_rows.astype("string").equals(draft_rows.astype("string")):

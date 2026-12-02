@@ -88,3 +88,14 @@ M6 is responsible for eventual team-wide consolidation.
 - Add after-cleaning metrics **only after** receiving actual outputs from other members.
 - Re-run project tests and notebook; commit/push on `feature/member1-files` only,
   and open a Pull Request for leader review. Never push to main directly.
+
+## V5-A01–A05 targeted acceptance addendum
+
+Latest implementation: focused five-finding correction on top of `ef69782`,
+with strict-manifest, HTML raw_ref, full candidate schema, numeric/date profile,
+and synthetic output-protection checks. **Current proof:**
+`docs/member1_v5_targeted_execution_evidence.md` (actual run evidence only;
+not a claim that PR #6 has been merged). Prior 251-test ROR evidence remains
+`docs/member1_v5_execution_evidence.md`. Detailed shared signatures,
+updated examples and the five acceptance IDs: `docs/member1_v5_final_handoff.md`.
+The canonical 293/72 and 219/2+1 provisional scope is unchanged.
