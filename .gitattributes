@@ -1,0 +1,4 @@
+# Preserve immutable raw data bytes across platforms.
+data/raw/** -text
+data/raw/MANIFEST.csv text eol=lf
+data/raw/**/.gitkeep text eol=lf
