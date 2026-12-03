@@ -58,3 +58,49 @@ def test_m1_ror_integrity_requires_registered_ror_entry(tmp_path):
     root, _, manifest = _fixture(tmp_path)
     with pytest.raises(ValueError, match="No ROR snapshots"):
         check_ror_only_manifest(manifest.iloc[0:0], root)
+
+
+
+@pytest.mark.parametrize("defect", ["duplicate", "missing", "short", "long", "unclosed_quote"])
+def test_r1_verified_report_rejects_original_manifest_structure(tmp_path, defect):
+    import csv
+
+    from scripts.member1.quality_report_generate_verified import generate_verified_report
+
+    root, _, manifest = _fixture(tmp_path)
+    path = root / "data/raw/MANIFEST.csv"
+    header = manifest.columns.tolist()
+    row = manifest.iloc[0].tolist()
+    if defect == "duplicate":
+        header.append("notes")
+        row.append("second note")
+    elif defect == "missing":
+        header.pop()
+        row.pop()
+    elif defect == "short":
+        row.pop()
+    elif defect == "long":
+        row.append("surplus")
+    with path.open("w", newline="", encoding="utf-8-sig") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(header)
+        if defect == "unclosed_quote":
+            stream.write('"unfinished')
+        else:
+            writer.writerow(row)
+    with pytest.raises(ValueError, match="shared MANIFEST"):
+        generate_verified_report(manifest_path=path, project_root=root)
+
+
+def test_r1_manifest_structure_accepts_bom_extra_fields_and_blank_optional_values(tmp_path):
+    from scripts.member1.quality_report_generate_verified import _read_manifest
+
+    path = tmp_path / "MANIFEST.csv"
+    path.write_text(
+        "file,source_url,retrieved_at_utc,sha256,rows,notes,extra\n"
+        'data/raw/ror/example.zip,https://example.org/raw,2026-12-01T00:00:00Z,digest,,,"extra, value"\n',
+        encoding="utf-8-sig",
+    )
+    manifest = _read_manifest(path)
+    assert manifest.iloc[0][["rows", "notes", "extra"]].tolist() == ["", "", "extra, value"]
+    assert manifest.dtypes.astype(str).tolist() == ["string"] * 7

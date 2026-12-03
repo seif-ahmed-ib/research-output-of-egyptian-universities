@@ -1,6 +1,7 @@
 """Generate verified Member 1 Phase 1 quality report."""
 
 import argparse
+import csv
 import json
 from pathlib import Path
 import shutil
@@ -11,7 +12,28 @@ import pandas as pd
 from scripts.member1.quality_report_generate import build_report, RAW, INTERIM, REVIEW
 from scripts.member1.extraction_check import check_extraction
 from scripts.member1.university_review_check import audit
+from src.files import MANIFEST_COLUMNS
 from src.validation import check_manifest_integrity
+
+
+def _read_manifest(manifest_path):
+    """Check the original CSV structure before selecting any source rows."""
+    with Path(manifest_path).open("r", encoding="utf-8-sig", newline="") as stream:
+        reader = csv.reader(stream, strict=True)
+        try:
+            columns = next(reader, [])
+            if not set(MANIFEST_COLUMNS).issubset(columns) or len(set(columns)) != len(columns):
+                raise ValueError("Invalid shared MANIFEST header: all six headers are required and must be unique")
+            records = []
+            for record in reader:
+                if not record:  # A physically blank CSV line is not a record.
+                    continue
+                if len(record) != len(columns):
+                    raise ValueError(f"Invalid shared MANIFEST record width at line {reader.line_num}")
+                records.append(record)
+        except csv.Error as exc:
+            raise ValueError(f"Malformed shared MANIFEST CSV at line {reader.line_num}") from exc
+    return pd.DataFrame(records, columns=columns, dtype="string")
 
 
 def check_ror_only_manifest(manifest: pd.DataFrame, project_root: Path):
@@ -87,7 +109,7 @@ def generate_verified_report(raw=RAW, interim=INTERIM, review_path=REVIEW,
                              manifest_path=Path("data/raw/MANIFEST.csv"),
                              project_root=None):
     project_root = Path(project_root or Path.cwd())
-    manifest = pd.read_csv(manifest_path, dtype="string", keep_default_na=False)
+    manifest = _read_manifest(manifest_path)
     results, ror_manifest = check_ror_only_manifest(manifest, project_root)
 
     # Compare every extracted row AND ZIP locator against the immutable ROR JSON.

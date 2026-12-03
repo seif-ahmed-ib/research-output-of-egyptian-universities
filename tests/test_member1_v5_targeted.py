@@ -241,3 +241,57 @@ def test_a05_configured_root_protected_even_when_override_differs(tmp_path):
         profile_run(source,"synthetic","before",target,
                     provenance="synthetic",official_reports_dir=tmp_path)
     assert not target.exists()
+
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_r1_rejects_non_utc_existing_timestamp_before_registration(tmp_path, reuse):
+    import hashlib
+    from src.files import MANIFEST_COLUMNS, register_manifest_record
+
+    def record(relative, timestamp, body):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+        return dict(file=relative, source_url="https://example.org/data",
+                    retrieved_at_utc=timestamp, sha256=hashlib.sha256(body).hexdigest(),
+                    rows="", notes="original metadata")
+
+    ror = record("data/raw/ror/base.zip", "2026-11-29T15:48:14Z", b"ror")
+    wiki = record("data/raw/wikipedia/base.html", "2026-12-01T20:34:47+02:00", b"wiki")
+    incoming = record("data/raw/wikipedia/new.html", "2026-12-01T20:34:47+02:00", b"new")
+    manifest = tmp_path / "data/raw/MANIFEST.csv"
+    pd.DataFrame([ror, wiki], columns=MANIFEST_COLUMNS).to_csv(manifest, index=False)
+    before = manifest.read_bytes()
+    with pytest.raises(ValueError, match="explicit UTC"):
+        register_manifest_record(manifest, ror if reuse else incoming, tmp_path)
+    assert manifest.read_bytes() == before
+    assert [(tmp_path / row["file"]).read_bytes() for row in (ror, wiki, incoming)] == [
+        b"ror", b"wiki", b"new",
+    ]
+
+    pd.DataFrame([ror], columns=MANIFEST_COLUMNS).to_csv(manifest, index=False)
+    assert register_manifest_record(manifest, incoming, tmp_path)
+    saved = pd.read_csv(manifest, dtype=str, keep_default_na=False)
+    assert saved["retrieved_at_utc"].tolist() == ["2026-11-29T15:48:14Z", "2026-12-01T18:34:47+00:00"]
+    assert saved["notes"].tolist() == ["original metadata", "original metadata"]
+    after = manifest.read_bytes()
+    assert register_manifest_record(manifest, incoming, tmp_path) is False
+    assert manifest.read_bytes() == after
+
+
+@pytest.mark.parametrize("path", [
+    "C:same-drive.html", "Z:drive-relative.html",
+    "data/raw/../raw/wikipedia/demo.html",
+    r"data\raw\..\raw\wikipedia\demo.html",
+    "../outside.html", r"\\server\share\outside.html",
+])
+def test_r1_raw_ref_rejects_unsafe_path_syntax(tmp_path, path):
+    from src.files import canonical_raw_ref
+
+    with pytest.raises(ValueError):
+        canonical_raw_ref(path, "table1/row1", project_root=tmp_path)
+    relative = "data/raw/wikipedia/demo.html"
+    assert canonical_raw_ref(relative, "table1/row1", project_root=tmp_path) == (
+        canonical_raw_ref(tmp_path / relative, "table1/row1", project_root=tmp_path)
+    )

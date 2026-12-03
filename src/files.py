@@ -24,8 +24,13 @@ def canonical_project_path(path, project_root=None, allowed_subdir=None):
     normalized = raw.replace("\\", "/")
     if not normalized or normalized in (".", ".."):
         raise ValueError("Invalid raw path")
+    windows_path = PureWindowsPath(raw)
+    if windows_path.drive and not windows_path.root:
+        raise ValueError("Drive-relative raw paths are not allowed")
+    if ".." in normalized.split("/"):
+        raise ValueError("Raw path traversal is not allowed")
     # A Windows drive/path is not silently converted into a relative POSIX one.
-    if os.name != "nt" and PureWindowsPath(raw).drive:
+    if os.name != "nt" and windows_path.drive:
         raise ValueError("Windows absolute path requires a Windows host")
     root = Path(project_root or Path.cwd()).resolve()
     candidate = Path(normalized)
@@ -90,7 +95,13 @@ def _validated_manifest_row(row, project_root, *, existing):
     parsed_url = urlsplit(url)
     if url != url.strip() or parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
         raise ValueError("Invalid MANIFEST source_url")
-    _utc_timestamp(normalized["retrieved_at_utc"])
+    timestamp = normalized["retrieved_at_utc"]
+    if existing and not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|\+00:00)",
+        timestamp,
+    ):
+        raise ValueError("Existing MANIFEST retrieved_at_utc must be an explicit UTC timestamp")
+    canonical_timestamp = _utc_timestamp(timestamp)
     digest = normalized["sha256"]
     if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
         raise ValueError("Invalid MANIFEST sha256")
@@ -100,7 +111,7 @@ def _validated_manifest_row(row, project_root, *, existing):
         raise ValueError("MANIFEST rows must be blank or a nonnegative integer")
     # Do not rewrite original acquisition metadata on same-path reuse.
     if not existing:
-        normalized["retrieved_at_utc"] = _utc_timestamp(normalized["retrieved_at_utc"])
+        normalized["retrieved_at_utc"] = canonical_timestamp
     return normalized
 
 
