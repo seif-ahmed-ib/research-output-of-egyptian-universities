@@ -1,4 +1,4 @@
-step,column,rule,rows_affected,before_example,after_example
+﻿step,column,rule,rows_affected,before_example,after_example
 university_matching,ror_id,accepted exact match,52,,"""https://ror.org/00cb9w016"""
 university_matching,ror_id,accepted alias match,5,,"""https://ror.org/01jaj8n65"""
 university_matching,__record__,rejected: excluded_by_m1_scope,4,"""{\""file\"":\""data/raw/wikipedia/list_of_universities_in_egypt__20261201T183447Z.html\"",\""locator\"":\""table1/row16\""}""",

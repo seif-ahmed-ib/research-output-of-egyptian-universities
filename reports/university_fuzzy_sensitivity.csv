@@ -1,4 +1,4 @@
-threshold,minimum_margin,suggestions_at_threshold,suggestions_with_margin_ok,suggestions_flagged_close,rows_reaching_fuzzy_stage
+﻿threshold,minimum_margin,suggestions_at_threshold,suggestions_with_margin_ok,suggestions_flagged_close,rows_reaching_fuzzy_stage
 80,0,35,35,0,47
 80,3,35,16,19,47
 80,5,35,11,24,47

@@ -1,4 +1,4 @@
-name,normalized_name,ror_id,match_method,score,status,review_notes,raw_ref,score_margin,review_decision
+﻿name,normalized_name,ror_id,match_method,score,status,review_notes,raw_ref,score_margin,review_decision
 Ain Shams University,ain shams university,https://ror.org/00cb9w016,exact,100.0,accepted,exact match on 'Ain Shams University': M1-accepted candidate https://ror.org/00cb9w016.,"{""file"":""data/raw/wikipedia/list_of_universities_in_egypt__20261201T183447Z.html"",""locator"":""table1/row1""}",,
 Al-Azhar University,al azhar university,https://ror.org/05fnp1145,exact,100.0,accepted,exact match on 'Al-Azhar University': M1-accepted candidate https://ror.org/05fnp1145.,"{""file"":""data/raw/wikipedia/list_of_universities_in_egypt__20261201T183447Z.html"",""locator"":""table1/row2""}",,
 Alexandria University,alexandria university,https://ror.org/00mzz1w90,exact,100.0,accepted,exact match on 'Alexandria University': M1-accepted candidate https://ror.org/00mzz1w90.,"{""file"":""data/raw/wikipedia/list_of_universities_in_egypt__20261201T183447Z.html"",""locator"":""table1/row3""}",,

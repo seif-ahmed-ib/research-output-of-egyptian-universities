@@ -75,7 +75,8 @@ def _encode(value) -> str:
 def _atomic_write(frame: pd.DataFrame, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    frame.to_csv(tmp, index=False, encoding="utf-8", lineterminator="\n")
+    # utf-8-sig: Excel on Windows needs the BOM to show Arabic correctly.
+    frame.to_csv(tmp, index=False, encoding="utf-8-sig", lineterminator="\n")
     os.replace(tmp, path)
 
 

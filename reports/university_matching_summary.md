@@ -1,6 +1,6 @@
 # University Matching — M4 Run Summary (generated)
 
-Generated (UTC): 2026-12-04T22:15:50Z
+Generated (UTC): 2026-12-04T22:39:09Z
 Provenance: real inputs supplied to this run
 
 | Result | Rows |
