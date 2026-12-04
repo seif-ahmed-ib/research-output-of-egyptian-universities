@@ -10,6 +10,21 @@ Branch target: `feature/member4-cleaning`. Scope: M4 only. This package does not
 - `demo/member4/` — **synthetic** OpenAlex/Crossref fixtures and the output they produce (provenance: synthetic, not research data).
 - `reports/missing_value_policy.md` — per-field rules, with real or fixture examples and open **TEAM** decisions.
 
+## 1a. Inputs used by Member 4
+
+From M1 (universities and ROR):
+- `data/interim/ror_universities.csv`: the 72 candidate universities. Basis of `cleaned_universities.csv`.
+- `data/interim/ror_egyptian_organizations.csv`: the 293-organisation register. The code reads it for each ROR's status (accepted / excluded / needs_review).
+- `reports/ror_university_review_round21.csv`: the default register used by the runner (`DEFAULT_REGISTER` in `run_member4.py`).
+- `reports/ror_scope_decisions_round21.csv` and `reports/ror_unmatched_universities_round21.csv`: M1 scope evidence. Not confirmed as read by the code; kept as reference.
+
+From M3 (Wikipedia and normalisation):
+- `data/interim/wikipedia_universities.csv`: the 111 Wikipedia occurrences matched against the ROR register.
+- `src/text_processing.py`: `normalize_name_for_matching`, imported by `src/cleaning.py`. The Plan names `src/scraping.py`; the function is identical in both places in the repository.
+- `data/raw/wikipedia/`: two HTML copies. Neither matches the SHA-256 in `MANIFEST.csv`; M3 must reconcile this (see §12).
+
+Shared: `config.yaml` (matching block: threshold and margin).
+
 ## 2. Commands (Windows CMD, project folder, `.venv` active)
 ```cmd
 python -m pip install -r requirements.txt
