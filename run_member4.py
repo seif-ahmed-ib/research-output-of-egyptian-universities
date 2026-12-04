@@ -259,7 +259,7 @@ def _summary_md(u: dict, works: dict, generated: str, provenance: str) -> str:
     c = u["counts"]
     lines = [
         "# University Matching — M4 Run Summary (generated)", "",
-        f"Generated (UTC): {generated}  ", f"Provenance: {provenance}", "",
+        f"Generated (UTC): {generated}", f"Provenance: {provenance}", "",
         "| Result | Rows |", "|---|---:|",
         f"| Wikipedia occurrences | {len(u['matching'])} |",
         f"| Accepted (exact / normalized / alias / acronym / manual) | {c['accepted']} |",
