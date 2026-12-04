@@ -17,7 +17,7 @@ python -m pip check
 python -B -m pytest -q -rs -p no:cacheprovider
 python run_member4.py
 python run_member4.py --only universities
-python run_member4.py --works-input-dir data\input --invalid-doi-action reject
+python run_member4.py --works-input-dir data\interim --invalid-doi-action reject
 python run_member4.py --works-input-dir demo\member4\fixtures --synthetic-works --output-root demo\member4\output --pre-rejected openalex=0,crossref=0
 ```
 Options: `--input-dir` (default `data/interim`), `--review-register` (default `reports/ror_university_review_round21.csv`), `--decisions` (default `reports/member4_match_decisions.csv`), `--works-input-dir` (where `openalex_works.csv` / `crossref_works.csv` are; default = input dir), `--output-root`, `--staging` (required for any real output folder other than the project root), `--only {all,universities,works}`, `--invalid-doi-action {null,reject}`, `--fuzzy-threshold` / `--fuzzy-margin` (default from `config.yaml` matching block: 90 / 5), `--pre-rejected`, `--synthetic-works` (output must then be under `demo/`, checked by `src/output_guard.py`).
@@ -87,7 +87,7 @@ In `demo/member4/fixtures/openalex_works.csv`, `W001` occurs at locators `r1` an
 - Works: `source` silently overwritten; rejected duplicates missing from `rejected`; no conflict detection; no PK, DOI or reconciliation checks; rejected/stats/change-log columns not matching the contract; CSVs read with inferred types. All fixed.
 - Runner wrote into an input folder and generated a file with escaped newlines; removed.
 - Duplicate normalizer replaced by M3's approved helper.
-- Only 5 tests, none on real data; now 36.
+- Only 5 tests, none on real data; now 44 Member 4 tests, including real-data checks.
 - Old `run_pipeline.py` and `run_m2_cleaning.py` replaced by `run_member4.py`.
 
 ## 11. Open decisions for the team (not decided by M4)
@@ -99,22 +99,25 @@ In `demo/member4/fixtures/openalex_works.csv`, `W001` occurs at locators `r1` an
 6. Consolidation conflicts (none in the current data): which source wins for year or group.
 7. Whether M1 `needs_review` organisations (Zewail City, El Asher) should be resolved before the final run.
 8. Resolved: inputs are read from `data/interim/` and the M1 register from `reports/`, as in the repository. Input files were checked byte-for-byte against the repository copies.
+9. `Unknown` in `cleaned_universities.csv` (`university_group`): 12 of 72 universities have no accepted Wikipedia row to supply a group, so the value is the documented category `Unknown`, not a guess. Their `founding_year` is empty for the same reason. They are cleared only when the team resolves the matching decisions in §11.5.
 
 ## 12. Known limitations
 - No real OpenAlex or Crossref extract is in the repository yet; field shapes, duplicate patterns and the M2 interface are unverified. Compatibility with M2 is **pending**, not claimed.
 - Lineage for M2 is provided as `*_duplicate_affiliation_handoff.csv` and `row_change_log.csv`. Agreement with M2 on how to retrieve all contributing occurrences is pending.
 - M1 profiling helper (`scripts/member1/reusable_profile.py`) is not used; the before/after statistics are produced by M4's own `cleaning_stats.csv`.
 - Syntax checks prove nothing about DOI registration. No network calls.
+- **Excel display of Arabic:** `cleaned_universities.csv` and `university_matching.csv` are UTF-8 without a BOM. Excel on Windows shows Arabic names as mojibake when they are opened by double-click. The file content is valid UTF-8. Import with Data > From Text/CSV and file origin 65001, or the team decides to add a BOM (`utf-8-sig`). Not changed here: the contract and the M1 input convention need the team's decision first.
+- Python 3.13 was used for the verification runs. Python 3.11 is the team convention and has not been run yet.
 - Nothing here is a final result: `data/final` is written by M6 only.
 - **Provenance finding (M3, not M4):** `data/raw/wikipedia/` contains two different copies of the Wikipedia HTML (`list_of_universities_in_egypt.html` and `list_of_universities_in_egypt__20261201T183447Z.html`). Neither matches the SHA-256 in `MANIFEST.csv` (`b919aaf4…`). The 111 occurrences cite the timestamped copy, which is not in the manifest. M3 must reconcile this before M4 outputs are treated as verified.
 
 ## 13. رسالة التسليم لقائد الفريق (جاهزة للنسخ)
 - **Completed:** cleaning engine (`src/cleaning.py`), matching engine, runner (`run_member4.py`), synthetic demo, missing-value policy, handoff, 44 offline tests. Real works run waits for M2 extracts.
-- **Commit / PR:** not yet made. Branch `feature/member4-cleaning`, one commit per area; PR to `main` opened by M4 after the team's first review. No force push, no self-merge.
+- **Commit / PR:** committed locally on `feature/member4-cleaning` (`6459d8b` code, tests, docs and demo; `71c5b35` generated outputs). **Not pushed**: pushing waits for the team's go-ahead. PR to `main` opened by M4 after the team's first review. No force push, no self-merge.
 - **Actual commands:** see §2. Tests: 44 Member 4 tests passed; full suite 534 passed, 1 skipped (`python -B -m pytest -q -rs -p no:cacheprovider`).
 - **Input scope and provenance:** real ROR candidate list (72), M1 register (293), Wikipedia occurrences (111). Works inputs: none supplied. Synthetic fixtures are labelled SYNTHETIC in `demo/member4/`.
 - **Accepted / rejected / ambiguous / unmatched:** 60 / 4 / 8 / 39 (Wikipedia occurrences); 72 cleaned universities.
 - **Ambiguous matches:** 8 fuzzy suggestions (Banha → https://ror.org/03tn5ee41 and others) listed in `reports/university_matching_review_queue.csv`.
-- **Remaining decisions:** §11 above (malformed DOI policy, threshold 90/margin 5, conflict quarantine, affiliation union with M2, `raw_date` form, needs_review entities, input folder location).
-- **Known limitations:** §12 above. Compatibility with M2 is pending real samples; `config.yaml`, shared `logging_utils` and M3 `scraping.py` are not in this package.
+- **Remaining decisions:** §11 above (malformed DOI policy, threshold 90/margin 5, conflict quarantine, affiliation union with M2, `raw_date` form, needs_review entities).
+- **Known limitations:** §12 above. Compatibility with M2 is pending real samples. `config.yaml`, `src/logging_utils.py`, `src/scraping.py` and `src/raw_ref.py` are present in the repository and used by the runner.
 - **Callable signatures:** §4 above.
