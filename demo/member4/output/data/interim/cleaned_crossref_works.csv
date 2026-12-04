@@ -1,0 +1,3 @@
+source,source_id,doi,title,raw_date,work_type,authorships,institutions,countries,abstract_inverted_index,citation_count,topics,publisher,raw_ref
+crossref,C001,10.5555/abc,Synthetic study A (crossref),2022-03-01,article,[],[],"[""EG""]",,3,[],Synthetic Press,"{""file"":""demo/member4/fixtures/SYNTHETIC_fixture.json"",""locator"":""c1""}"
+crossref,C002,10.5555/ghi,Synthetic study E,2022-03-01,article,[],[],"[""EG""]",,0,[],Synthetic Press,"{""file"":""demo/member4/fixtures/SYNTHETIC_fixture.json"",""locator"":""c2""}"
