@@ -1,0 +1,7 @@
+source,source_id,work_id,raw_ref
+crossref,10.5555/crossref-only,wk_99f03835f19402c9,"[{""file"":""data/raw/crossref/synthetic_page.json"",""locator"":""/message/items/2"",""source_id"":""10.5555/crossref-only""}]"
+openalex,OA-3,wk_954f3a408afbdf8e,"[{""file"":""data/raw/openalex/synthetic_page.json"",""locator"":""/results/2"",""source_id"":""OA-3""}]"
+openalex,OA-1,wk_843ca6d8330c6ad7,"[{""file"":""data/raw/openalex/synthetic_page.json"",""locator"":""/results/0"",""source_id"":""OA-1""}]"
+crossref,10.5555/shared,wk_843ca6d8330c6ad7,"[{""file"":""data/raw/crossref/synthetic_page.json"",""locator"":""/message/items/0"",""source_id"":""10.5555/shared""}]"
+openalex,OA-2,wk_20c6ce1af93702b2,"[{""file"":""data/raw/openalex/synthetic_page.json"",""locator"":""/results/1"",""source_id"":""OA-2""}]"
+crossref,https://api.crossref.org/works/demo-no-doi,wk_939f7c163addac3d,"[{""file"":""data/raw/crossref/synthetic_page.json"",""locator"":""/message/items/1"",""source_id"":""https://api.crossref.org/works/demo-no-doi""}]"

@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from src import api, collect
+
+
+def _openalex_record(**updates):
+    record = {
+        "id": "https://openalex.org/W1",
+        "doi": "https://doi.org/10.1234/RAW.DOI",
+        "display_name": "A real title",
+        "publication_date": "2024-03-01",
+        "publication_year": 2024,
+        "type": "article",
+        "authorships": [{
+            "author": {"id": "https://openalex.org/A1", "display_name": "A. Author"},
+            "institutions": [{
+                "id": "https://openalex.org/I1",
+                "ror": "https://ror.org/01",
+                "display_name": "University One",
+                "country_code": "EG",
+            }],
+            "raw_affiliation_strings": ["University One"],
+        }],
+        "countries_distinct": ["EG", "US"],
+        "abstract_inverted_index": {"research": [0], "data": [1]},
+        "cited_by_count": 0,
+        "topics": [{"id": "T1", "display_name": "Topic"}],
+        "primary_location": {"source": {"host_organization_name": "Publisher"}},
+    }
+    record.update(updates)
+    return record
+
+
+def _crossref_record(**updates):
+    record = {
+        "DOI": "10.1234/RAW.DOI",
+        "title": ["Crossref title"],
+        "published": {"date-parts": [[2024, 3]]},
+        "type": "journal-article",
+        "author": [{
+            "given": "A.",
+            "family": "Author",
+            "affiliation": [{"name": "University One", "ROR": "https://ror.org/01"}],
+        }],
+        "is-referenced-by-count": 7,
+        "subject": ["Medicine"],
+        "publisher": "Crossref Publisher",
+    }
+    record.update(updates)
+    return record
+
+
+def test_openalex_extraction_preserves_nested_fields_and_zero_count():
+    frame = collect.extract_openalex_items(
+        [_openalex_record()], raw_file="data/raw/openalex/run/query/page.json"
+    )
+    assert list(frame.columns) == list(collect.EXTRACT_COLUMNS)
+    assert len(frame) == 1
+    assert frame.loc[0, "citation_count"] == 0
+    assert frame["citation_count"].dtype.name == "Int64"
+    institutions = json.loads(frame.loc[0, "institutions"])
+    assert institutions[0]["author_id"].endswith("A1")
+    assert institutions[0]["ror_id"] == "https://ror.org/01"
+    assert json.loads(frame.loc[0, "countries"]) == ["EG", "US"]
+
+
+def test_openalex_missing_optional_values_remain_missing_not_string_nan():
+    record = _openalex_record(
+        doi=None,
+        display_name=None,
+        title=None,
+        publication_date=None,
+        publication_year=None,
+        cited_by_count=None,
+        topics=None,
+        abstract_inverted_index=None,
+        primary_location=None,
+    )
+    frame = collect.extract_openalex_items([record], raw_file="data/raw/openalex/page.json")
+    for column in ("doi", "title", "raw_date", "citation_count", "topics", "publisher"):
+        assert pd.isna(frame.loc[0, column])
+
+
+def test_openalex_raw_ref_distinguishes_repeated_occurrences():
+    frame = collect.extract_openalex_items(
+        [_openalex_record(), _openalex_record()], raw_file="data/raw/openalex/page.json"
+    )
+    refs = [json.loads(value) for value in frame["raw_ref"]]
+    assert refs[0]["locator"] == "/results/0"
+    assert refs[1]["locator"] == "/results/1"
+    assert refs[0]["source_id"] == refs[1]["source_id"]
+
+
+def test_crossref_extraction_handles_title_list_and_date_parts():
+    frame = collect.extract_crossref_items(
+        [_crossref_record()], raw_file="data/raw/crossref/page.json"
+    )
+    assert frame.loc[0, "title"] == "Crossref title"
+    assert json.loads(frame.loc[0, "raw_date"])["published"]["date-parts"] == [[2024, 3]]
+    assert frame.loc[0, "abstract_inverted_index"] is pd.NA or pd.isna(frame.loc[0, "abstract_inverted_index"])
+    assert json.loads(frame.loc[0, "institutions"])[0]["ror_id"] == "https://ror.org/01"
+
+
+def test_crossref_lookup_uses_message_locator():
+    frame = collect.extract_crossref_items(
+        [_crossref_record()], raw_file="data/raw/crossref/lookup.json", lookup=True
+    )
+    assert json.loads(frame.loc[0, "raw_ref"])["locator"] == "/message"
+
+
+@pytest.mark.parametrize("value", [1.5, "7", True])
+def test_numeric_boundary_rejects_non_integer_citation(value):
+    with pytest.raises(ValueError, match="integer"):
+        collect.extract_openalex_items(
+            [_openalex_record(cited_by_count=value)], raw_file="data/raw/openalex/page.json"
+        )
+
+
+def test_extract_saved_openalex_snapshot_offline(tmp_path):
+    root = tmp_path
+    path = root / "data" / "raw" / "openalex" / "page.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"meta": {}, "results": [_openalex_record()]}), encoding="utf-8")
+    frame = collect.extract_snapshot_file(path, source="openalex", project_root=root)
+    assert len(frame) == 1
+    assert json.loads(frame.loc[0, "raw_ref"])["file"] == "data/raw/openalex/page.json"
+
+
+def test_extract_saved_crossref_list_and_lookup(tmp_path):
+    root = tmp_path
+    folder = root / "data" / "raw" / "crossref"
+    folder.mkdir(parents=True)
+    list_path = folder / "page.json"
+    lookup_path = folder / "lookup.json"
+    list_path.write_text(json.dumps({"message": {"items": [_crossref_record()]}}), encoding="utf-8")
+    lookup_path.write_text(json.dumps({"message": _crossref_record()}), encoding="utf-8")
+    assert json.loads(collect.extract_snapshot_file(list_path, source="crossref", project_root=root).loc[0, "raw_ref"])["locator"] == "/message/items/0"
+    assert json.loads(collect.extract_snapshot_file(lookup_path, source="crossref", project_root=root).loc[0, "raw_ref"])["locator"] == "/message"
+
+
+@pytest.mark.parametrize("source,payload", [
+    ("openalex", {}),
+    ("openalex", {"results": [1]}),
+    ("crossref", {"message": []}),
+])
+def test_malformed_saved_snapshot_fails(tmp_path, source, payload):
+    path = tmp_path / "page.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError):
+        collect.extract_snapshot_file(path, source=source, project_root=tmp_path)
+
+
+def _page(content: bytes, items: list[dict]) -> api.ApiPage:
+    metadata = api.ResponseMetadata(
+        source="openalex",
+        status_code=200,
+        attempts=1,
+        retrieved_at_utc="2026-12-05T10:00:00+00:00",
+        safe_url="https://api.openalex.org/works?cursor=*",
+        headers={},
+        elapsed_seconds=0.1,
+    )
+    response = api.JsonResponse(data={"results": items}, content=content, metadata=metadata)
+    return api.ApiPage(
+        source="openalex",
+        query_id="query_001",
+        page_number=1,
+        cursor="*",
+        next_cursor=None,
+        items=items,
+        response=response,
+        terminal=True,
+        truncated=False,
+    )
+
+
+def test_snapshot_saves_exact_bytes_hash_and_manifest(tmp_path):
+    root = tmp_path / "pilot"
+    raw_dir = root / "data" / "raw" / "openalex" / "run" / "query_001"
+    raw_dir.mkdir(parents=True)
+    manifest = root / "data" / "raw" / "MANIFEST.csv"
+    body = b'{"results":[{"id":"W1"}],"meta":{}}'
+    evidence = collect.save_page_snapshot(
+        _page(body, [{"id": "W1"}]),
+        raw_dir / "page_0001.json",
+        project_root=root,
+        manifest_path=manifest,
+        notes="pilot; pulled_rows=1",
+    )
+    assert evidence.path.read_bytes() == body
+    assert evidence.rows == 1
+    assert evidence.manifest_registered
+    saved = pd.read_csv(manifest, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    assert saved.loc[0, "rows"] == "1"
+    assert "api_key" not in saved.loc[0, "source_url"]
+
+
+def test_snapshot_cache_reuse_keeps_original_manifest_time(tmp_path):
+    root = tmp_path / "pilot"
+    raw_dir = root / "data" / "raw" / "openalex"
+    raw_dir.mkdir(parents=True)
+    manifest = root / "data" / "raw" / "MANIFEST.csv"
+    target = raw_dir / "page.json"
+    page = _page(b'{"results":[],"meta":{}}', [])
+    first = collect.save_page_snapshot(page, target, project_root=root, manifest_path=manifest)
+    second = collect.save_page_snapshot(page, target, project_root=root, manifest_path=manifest)
+    assert first.created and not second.created
+    assert not second.manifest_registered
+    assert second.retrieved_at_utc == first.retrieved_at_utc
+
+
+def test_write_extract_csv_is_create_only_by_default(tmp_path):
+    frame = collect.extract_openalex_items([_openalex_record()], raw_file="data/raw/openalex/page.json")
+    path = tmp_path / "out.csv"
+    collect.write_extract_csv(frame, path)
+    with pytest.raises(FileExistsError):
+        collect.write_extract_csv(frame, path)
+    collect.write_extract_csv(frame, path, overwrite=True)
+    restored = pd.read_csv(path)
+    assert len(restored) == 1

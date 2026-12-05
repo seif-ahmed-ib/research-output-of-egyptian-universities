@@ -1,0 +1,410 @@
+"""Acquisition evidence and offline extraction for Member 2.
+
+API response bytes are saved before extraction.  Extracted rows represent raw
+occurrences, not deduplicated works; DOI normalization and deduplication belong
+to Member 4.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import tempfile
+from typing import Any, Iterable, Mapping, Sequence
+
+import pandas as pd
+
+from src.api import ApiPage
+from src.files import (
+    build_manifest_record,
+    canonical_project_path,
+    register_manifest_record,
+    save_raw_snapshot_bytes,
+    sha256_file,
+)
+from src.raw_ref import canonical_raw_ref as canonical_occurrence_ref
+
+
+EXTRACT_COLUMNS = (
+    "source",
+    "source_id",
+    "doi",
+    "title",
+    "raw_date",
+    "work_type",
+    "authorships",
+    "institutions",
+    "countries",
+    "abstract_inverted_index",
+    "citation_count",
+    "topics",
+    "publisher",
+    "raw_ref",
+)
+
+
+@dataclass(frozen=True)
+class SnapshotEvidence:
+    path: Path
+    file: str
+    sha256: str
+    rows: int
+    created: bool
+    retrieved_at_utc: str
+    source_url: str
+    manifest_registered: bool
+
+
+def _json_cell(value: Any) -> str | None:
+    if value is None:
+        return None
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _scalar_text(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+    return None
+
+
+def _nullable_integer(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"Expected an integer or null, got {value!r}")
+    return value
+
+
+def _raw_ref(file: str, locator: str, source_id: str | None) -> str:
+    """Create the shared canonical identity with optional source metadata."""
+
+    base = json.loads(canonical_occurrence_ref(file, locator))
+    if source_id is not None and str(source_id).strip():
+        base["source_id"] = str(source_id)
+    return _json_cell(base)  # type: ignore[return-value]
+
+
+def _openalex_institutions(authorships: Any) -> list[dict[str, Any]]:
+    output: list[dict[str, Any]] = []
+    if not isinstance(authorships, list):
+        return output
+    for author_index, authorship in enumerate(authorships):
+        if not isinstance(authorship, dict):
+            continue
+        author = authorship.get("author") if isinstance(authorship.get("author"), dict) else {}
+        institutions = authorship.get("institutions")
+        if not isinstance(institutions, list):
+            institutions = []
+        for institution_index, institution in enumerate(institutions):
+            if not isinstance(institution, dict):
+                continue
+            output.append({
+                "author_id": author.get("id"),
+                "author_index": author_index,
+                "institution_index": institution_index,
+                "institution_id": institution.get("id"),
+                "ror_id": institution.get("ror"),
+                "name": institution.get("display_name"),
+                "country_code": institution.get("country_code"),
+            })
+    return output
+
+
+def _crossref_institutions(authors: Any) -> list[dict[str, Any]]:
+    output: list[dict[str, Any]] = []
+    if not isinstance(authors, list):
+        return output
+    for author_index, author in enumerate(authors):
+        if not isinstance(author, dict):
+            continue
+        affiliations = author.get("affiliation")
+        if not isinstance(affiliations, list):
+            affiliations = []
+        for affiliation_index, affiliation in enumerate(affiliations):
+            if not isinstance(affiliation, dict):
+                continue
+            identifier = affiliation.get("id") or affiliation.get("ROR") or affiliation.get("ror")
+            output.append({
+                "author_index": author_index,
+                "affiliation_index": affiliation_index,
+                "institution_id": identifier,
+                "ror_id": affiliation.get("ROR") or affiliation.get("ror"),
+                "name": affiliation.get("name"),
+                "country_code": affiliation.get("country_code"),
+            })
+    return output
+
+
+def _openalex_publisher(record: Mapping[str, Any]) -> str | None:
+    location = record.get("primary_location")
+    if not isinstance(location, dict):
+        return None
+    source = location.get("source")
+    if not isinstance(source, dict):
+        return None
+    return _scalar_text(source.get("host_organization_name"))
+
+
+def extract_openalex_items(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    raw_file: str,
+) -> pd.DataFrame:
+    """Extract OpenAlex occurrences from one saved list page."""
+
+    rows: list[dict[str, Any]] = []
+    for index, record in enumerate(items):
+        source_id = _scalar_text(record.get("id"))
+        authorships = record.get("authorships")
+        institutions = _openalex_institutions(authorships)
+        countries = record.get("countries_distinct")
+        if countries is None:
+            countries = sorted({
+                item["country_code"]
+                for item in institutions
+                if isinstance(item.get("country_code"), str) and item["country_code"]
+            })
+        raw_date = {
+            key: record.get(key)
+            for key in ("publication_date", "publication_year")
+            if record.get(key) is not None
+        }
+        rows.append({
+            "source": "openalex",
+            "source_id": source_id,
+            "doi": _scalar_text(record.get("doi")),
+            "title": _scalar_text(record.get("title")) or _scalar_text(record.get("display_name")),
+            "raw_date": _json_cell(raw_date) if raw_date else None,
+            "work_type": _scalar_text(record.get("type")),
+            "authorships": _json_cell(authorships) if authorships is not None else None,
+            "institutions": _json_cell(institutions),
+            "countries": _json_cell(countries) if countries is not None else None,
+            "abstract_inverted_index": _json_cell(record.get("abstract_inverted_index"))
+            if record.get("abstract_inverted_index") is not None else None,
+            "citation_count": _nullable_integer(record.get("cited_by_count")),
+            "topics": _json_cell(record.get("topics")) if record.get("topics") is not None else None,
+            "publisher": _openalex_publisher(record),
+            "raw_ref": _raw_ref(raw_file, f"/results/{index}", source_id),
+        })
+    return _typed_extract_frame(rows)
+
+
+def extract_crossref_items(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    raw_file: str,
+    lookup: bool = False,
+) -> pd.DataFrame:
+    """Extract Crossref list occurrences or one singleton lookup."""
+
+    rows: list[dict[str, Any]] = []
+    for index, record in enumerate(items):
+        source_id = _scalar_text(record.get("DOI")) or _scalar_text(record.get("URL"))
+        authors = record.get("author")
+        raw_date = {
+            key: record.get(key)
+            for key in ("published", "published-print", "published-online", "issued")
+            if record.get(key) is not None
+        }
+        locator = "/message" if lookup else f"/message/items/{index}"
+        rows.append({
+            "source": "crossref",
+            "source_id": source_id,
+            "doi": _scalar_text(record.get("DOI")),
+            "title": _scalar_text(record.get("title")),
+            "raw_date": _json_cell(raw_date) if raw_date else None,
+            "work_type": _scalar_text(record.get("type")),
+            "authorships": _json_cell(authors) if authors is not None else None,
+            "institutions": _json_cell(_crossref_institutions(authors)),
+            "countries": None,
+            "abstract_inverted_index": None,
+            "citation_count": _nullable_integer(record.get("is-referenced-by-count")),
+            "topics": _json_cell(record.get("subject")) if record.get("subject") is not None else None,
+            "publisher": _scalar_text(record.get("publisher")),
+            "raw_ref": _raw_ref(raw_file, locator, source_id),
+        })
+    return _typed_extract_frame(rows)
+
+
+def _typed_extract_frame(rows: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
+    frame = pd.DataFrame(rows, columns=EXTRACT_COLUMNS)
+    for column in ("source", "source_id", "doi", "title", "raw_date", "work_type",
+                   "authorships", "institutions", "countries", "abstract_inverted_index",
+                   "topics", "publisher", "raw_ref"):
+        frame[column] = frame[column].astype("string")
+    frame["citation_count"] = pd.array(frame["citation_count"], dtype="Int64")
+    return frame
+
+
+def _read_json_bytes(path: Path) -> Any:
+    try:
+        return json.loads(path.read_bytes())
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid saved JSON page: {path}") from exc
+
+
+def extract_snapshot_file(
+    path: str | Path,
+    *,
+    source: str,
+    project_root: str | Path,
+) -> pd.DataFrame:
+    """Re-extract a saved OpenAlex/Crossref response without network access."""
+
+    file_path = Path(path)
+    root = Path(project_root).resolve()
+    relative = canonical_project_path(file_path, root)
+    payload = _read_json_bytes(file_path)
+    if not isinstance(payload, dict):
+        raise ValueError("API snapshot root must be a JSON object")
+
+    if source == "openalex":
+        items = payload.get("results")
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise ValueError("OpenAlex snapshot requires results[]")
+        return extract_openalex_items(items, raw_file=relative)
+    if source == "crossref":
+        message = payload.get("message")
+        if isinstance(message, dict) and isinstance(message.get("items"), list):
+            items = message["items"]
+            if not all(isinstance(item, dict) for item in items):
+                raise ValueError("Crossref message.items must contain objects")
+            return extract_crossref_items(items, raw_file=relative)
+        if isinstance(message, dict):
+            return extract_crossref_items([message], raw_file=relative, lookup=True)
+        raise ValueError("Crossref snapshot requires message object")
+    raise ValueError("source must be openalex or crossref")
+
+
+def extract_snapshot_files(
+    paths: Iterable[str | Path],
+    *,
+    source: str,
+    project_root: str | Path,
+) -> pd.DataFrame:
+    frames = [extract_snapshot_file(path, source=source, project_root=project_root) for path in paths]
+    if not frames:
+        return _typed_extract_frame([])
+    return _typed_extract_frame(pd.concat(frames, ignore_index=True).to_dict("records"))
+
+
+def _existing_manifest_row(manifest_path: Path, file_name: str) -> dict[str, str] | None:
+    if not manifest_path.is_file():
+        return None
+    with manifest_path.open("r", encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        for row in reader:
+            if row.get("file") == file_name:
+                return dict(row)
+    return None
+
+
+def save_page_snapshot(
+    page: ApiPage,
+    destination: str | Path,
+    *,
+    project_root: str | Path,
+    manifest_path: str | Path | None = None,
+    notes: str = "",
+) -> SnapshotEvidence:
+    """Save exact page bytes and optionally register a pilot/official manifest."""
+
+    target = Path(destination)
+    root = Path(project_root).resolve()
+    result = save_raw_snapshot_bytes(page.response.content, target)
+    file_name = canonical_project_path(target, root, "data/raw")
+    retrieved = result["retrieved_at_utc"] or page.response.metadata.retrieved_at_utc
+    registered = False
+
+    if manifest_path is not None:
+        manifest = Path(manifest_path)
+        previous = _existing_manifest_row(manifest, file_name)
+        if not result["created"] and previous is None:
+            raise ValueError("Cached snapshot cannot be reused without its manifest evidence")
+        if previous is not None:
+            retrieved = previous["retrieved_at_utc"]
+        record = build_manifest_record(
+            target,
+            page.response.metadata.safe_url,
+            previous["retrieved_at_utc"] if previous else retrieved,
+            len(page.items),
+            previous["notes"] if previous else notes,
+            project_root=root,
+        )
+        registered = register_manifest_record(manifest, record, root)
+
+    return SnapshotEvidence(
+        path=target,
+        file=file_name,
+        sha256=sha256_file(target),
+        rows=len(page.items),
+        created=bool(result["created"]),
+        retrieved_at_utc=retrieved,
+        source_url=page.response.metadata.safe_url,
+        manifest_registered=registered,
+    )
+
+
+def write_extract_csv(
+    frame: pd.DataFrame,
+    destination: str | Path,
+    *,
+    overwrite: bool = False,
+) -> Path:
+    """Atomically write a contract-shaped UTF-8 CSV."""
+
+    if list(frame.columns) != list(EXTRACT_COLUMNS):
+        raise ValueError("Extract frame does not match the shared 14-column schema")
+    target = Path(destination)
+    if not target.parent.is_dir():
+        raise FileNotFoundError(target.parent)
+    if target.exists() and not overwrite:
+        raise FileExistsError(target)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".part", dir=target.parent)
+    temp = Path(temp_name)
+    os.close(fd)
+    try:
+        frame.to_csv(temp, index=False, encoding="utf-8", lineterminator="\n")
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
+    return target
+
+
+def _discover_json_files(path: Path) -> list[Path]:
+    if path.is_file():
+        return [path]
+    if path.is_dir():
+        return sorted(path.rglob("*.json"))
+    raise FileNotFoundError(path)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Offline extraction of saved Member 2 API pages")
+    parser.add_argument("--source", choices=("openalex", "crossref"), required=True)
+    parser.add_argument("--input", type=Path, required=True, help="Saved JSON page or directory")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--project-root", type=Path, default=Path.cwd())
+    parser.add_argument("--overwrite", action="store_true")
+    args = parser.parse_args(argv)
+
+    frame = extract_snapshot_files(
+        _discover_json_files(args.input),
+        source=args.source,
+        project_root=args.project_root,
+    )
+    write_extract_csv(frame, args.output, overwrite=args.overwrite)
+    print(f"Extracted {len(frame)} {args.source} occurrences to {args.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
