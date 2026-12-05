@@ -246,6 +246,53 @@ def test_full_page_manifest_count_and_bounded_offline_selection(tmp_path):
     assert pd.read_csv(manifest).loc[0, "rows"] == 5
     assert len(extracted) == 2
     assert [json.loads(value)["locator"] for value in extracted["raw_ref"]] == ["/results/0", "/results/1"]
+    (raw_dir / "lookup.json").write_text('{"results":[],"meta":{}}', encoding="utf-8")
+    selection = root / "data" / "raw" / "selection.json"
+    selection.write_text(json.dumps({
+        "version": 2,
+        "files": [{
+            "file": evidence.file, "source": "openalex", "stream": "openalex_works",
+            "sha256": evidence.sha256, "pulled": 5, "selected_indexes": [0, 1],
+            "extract": True, "envelope": "openalex_list",
+        }],
+    }), encoding="utf-8")
+    output = root / "replayed.csv"
+    assert collect.main([
+        "--source", "openalex", "--selection-metadata", str(selection),
+        "--manifest", str(manifest), "--stream", "openalex_works",
+        "--output", str(output), "--project-root", str(root),
+    ]) == 0
+    replayed = pd.read_csv(output)
+    assert len(replayed) == 2
+    assert [json.loads(value)["locator"] for value in replayed["raw_ref"]] == ["/results/0", "/results/1"]
+
+
+@pytest.mark.parametrize("mutation", ["bad_index", "unknown_path", "bad_hash"])
+def test_selection_replay_metadata_failure_does_not_publish(tmp_path, mutation):
+    root = tmp_path / "pilot"
+    raw = root / "data" / "raw" / "openalex"
+    raw.mkdir(parents=True)
+    target = raw / "page.json"
+    manifest = root / "data" / "raw" / "MANIFEST.csv"
+    page = _page(b'{"results":[],"meta":{}}', [])
+    evidence = collect.save_page_snapshot(page, target, project_root=root, manifest_path=manifest)
+    item = {"file": evidence.file, "source": "openalex", "stream": "openalex_works",
+            "sha256": evidence.sha256, "pulled": 0, "selected_indexes": [], "extract": True}
+    if mutation == "bad_index":
+        item["selected_indexes"] = [0]
+    elif mutation == "unknown_path":
+        item["file"] = "data/raw/openalex/missing.json"
+    else:
+        item["sha256"] = "0" * 64
+    selection = root / "data" / "raw" / "selection.json"
+    selection.write_text(json.dumps({"version": 2, "files": [item]}), encoding="utf-8")
+    output = root / "out.csv"
+    with pytest.raises(ValueError):
+        collect.main([
+            "--source", "openalex", "--selection-metadata", str(selection),
+            "--manifest", str(manifest), "--output", str(output), "--project-root", str(root),
+        ])
+    assert not output.exists()
 
 
 def test_snapshot_cache_reuse_keeps_original_manifest_time(tmp_path):
@@ -283,6 +330,21 @@ def test_malformed_manifest_fails_before_raw_write(tmp_path):
         collect.save_page_snapshot(_page(b"{}", []), target, project_root=root, manifest_path=manifest)
     assert not target.exists()
     assert manifest.read_bytes() == before
+
+
+def test_manifest_directory_fails_before_raw_write(tmp_path):
+    root = tmp_path / "pilot"
+    raw = root / "data" / "raw"
+    raw.mkdir(parents=True)
+    manifest = raw / "MANIFEST.csv"
+    manifest.mkdir()
+    sentinel = manifest / "sentinel.txt"
+    sentinel.write_bytes(b"keep")
+    target = raw / "new.json"
+    with pytest.raises(ValueError, match="regular file"):
+        collect.save_page_snapshot(_page(b"{}", []), target, project_root=root, manifest_path=manifest)
+    assert not target.exists()
+    assert sentinel.read_bytes() == b"keep"
 
 
 def test_write_extract_csv_is_create_only_by_default(tmp_path):

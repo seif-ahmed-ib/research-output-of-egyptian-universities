@@ -374,6 +374,8 @@ def _preflight_snapshot_paths(
         canonical_project_path(manifest, root, raw_root)
         if manifest == target or manifest.is_symlink() or not manifest.parent.is_dir():
             raise ValueError("Manifest destination is invalid or conflicts with the snapshot")
+        if manifest.exists() and not manifest.is_file():
+            raise ValueError("Manifest destination must be a regular file or absent")
         if manifest.is_file():
             with manifest.open("r", encoding="utf-8-sig", newline="") as stream:
                 reader = csv.DictReader(stream)
@@ -477,20 +479,105 @@ def _discover_json_files(path: Path) -> list[Path]:
     raise FileNotFoundError(path)
 
 
+def load_selection_inventory(
+    selection_path: str | Path,
+    manifest_path: str | Path,
+    *,
+    project_root: str | Path,
+    source: str,
+    streams: Sequence[str] | None = None,
+) -> tuple[list[Path], dict[str, list[int]]]:
+    """Validate pilot inventory/manifest hashes and return exact replay inputs."""
+
+    root = Path(project_root).resolve()
+    payload = _read_json_bytes(Path(selection_path))
+    if not isinstance(payload, dict) or payload.get("version") != 2 or not isinstance(payload.get("files"), list):
+        raise ValueError("Selection metadata requires version=2 and files[]")
+    manifest = Path(manifest_path)
+    with manifest.open("r", encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if reader.fieldnames != list(MANIFEST_COLUMNS):
+            raise ValueError("Replay manifest header is invalid")
+        rows = list(reader)
+    manifest_rows: dict[str, dict[str, str]] = {}
+    for row in rows:
+        if None in row or set(row) != set(MANIFEST_COLUMNS) or row["file"] in manifest_rows:
+            raise ValueError("Replay manifest contains malformed or duplicate rows")
+        manifest_rows[row["file"]] = row
+
+    wanted = set(streams or ())
+    paths: list[Path] = []
+    selections: dict[str, list[int]] = {}
+    seen: set[str] = set()
+    for item in payload["files"]:
+        if not isinstance(item, dict):
+            raise ValueError("Selection inventory entries must be objects")
+        file_name = item.get("file")
+        if not isinstance(file_name, str) or file_name in seen:
+            raise ValueError("Selection inventory file paths must be unique strings")
+        seen.add(file_name)
+        canonical = canonical_project_path(file_name, root, "data/raw")
+        if canonical != file_name:
+            raise ValueError("Selection inventory path is not canonical")
+        if item.get("source") not in {"openalex", "crossref"} or not isinstance(item.get("stream"), str):
+            raise ValueError("Selection inventory source/stream is invalid")
+        indexes = item.get("selected_indexes")
+        pulled = item.get("pulled")
+        if (
+            not isinstance(indexes, list)
+            or len(indexes) != len(set(indexes))
+            or any(isinstance(index, bool) or not isinstance(index, int) or index < 0 for index in indexes)
+            or isinstance(pulled, bool)
+            or not isinstance(pulled, int)
+            or pulled < 0
+            or any(index >= pulled for index in indexes)
+        ):
+            raise ValueError("Selection indexes/pulled count are invalid")
+        raw = root / file_name
+        manifest_row = manifest_rows.get(file_name)
+        if manifest_row is None or raw.is_symlink() or not raw.is_file():
+            raise ValueError("Selection inventory file is absent from the verified manifest")
+        digest = sha256_file(raw)
+        if item.get("sha256") != digest or manifest_row.get("sha256", "").lower() != digest:
+            raise ValueError("Selection inventory or manifest hash mismatch")
+        if manifest_row.get("rows") != str(pulled):
+            raise ValueError("Selection inventory pulled count contradicts manifest rows")
+        if item.get("extract") is not True or item["source"] != source or (wanted and item["stream"] not in wanted):
+            continue
+        paths.append(raw)
+        selections[file_name] = indexes
+    return paths, selections
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Offline extraction of saved Member 2 API pages")
     parser.add_argument("--source", choices=("openalex", "crossref"), required=True)
-    parser.add_argument("--input", type=Path, required=True, help="Saved JSON page or directory")
+    parser.add_argument("--input", type=Path, help="Saved JSON page or directory")
+    parser.add_argument("--selection-metadata", type=Path, help="Validated pilot selection inventory")
+    parser.add_argument("--manifest", type=Path, help="Run-local manifest for selection replay")
+    parser.add_argument("--stream", action="append", default=[], help="Inventory stream(s) to replay")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--project-root", type=Path, default=Path.cwd())
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args(argv)
 
-    frame = extract_snapshot_files(
-        _discover_json_files(args.input),
-        source=args.source,
-        project_root=args.project_root,
-    )
+    if args.selection_metadata:
+        if args.input is not None or args.manifest is None:
+            parser.error("--selection-metadata requires --manifest and cannot be combined with --input")
+        paths, selections = load_selection_inventory(
+            args.selection_metadata,
+            args.manifest,
+            project_root=args.project_root,
+            source=args.source,
+            streams=args.stream,
+        )
+        frame = extract_snapshot_files(paths, source=args.source, project_root=args.project_root, selections=selections)
+    else:
+        if args.input is None:
+            parser.error("either --input or --selection-metadata is required")
+        frame = extract_snapshot_files(
+            _discover_json_files(args.input), source=args.source, project_root=args.project_root
+        )
     write_extract_csv(frame, args.output, overwrite=args.overwrite)
     print(f"Extracted {len(frame)} {args.source} occurrences to {args.output}")
     return 0

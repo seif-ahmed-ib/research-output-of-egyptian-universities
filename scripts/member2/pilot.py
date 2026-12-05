@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any, Sequence
 
 import pandas as pd
@@ -15,13 +16,16 @@ import yaml
 
 from src.api import ApiPage, ApiRequestError, crossref_lookup_doi, iter_crossref_pages, iter_openalex_pages
 from src.collect import extract_snapshot_files, save_page_snapshot, write_extract_csv
+from src.files import sha256_file
 from src.output_guard import SyntheticPaths, guarded_output_path, write_demo_outputs
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = PROJECT_ROOT / "config.yaml"
 DEFAULT_OUTPUT_BASE = PROJECT_ROOT / "demo" / "member2" / "pilot_runs"
+DEFAULT_ELIGIBLE_RORS = PROJECT_ROOT / "data" / "interim" / "ror_universities.csv"
 ALLOWED_WORK_TYPES = {"article", "review", "conference-paper", "data-paper", "software-paper"}
+ROR_PATTERN = re.compile(r"^https://ror\.org/0[0-9a-hj-km-np-tv-z]{8}$")
 MAPPING_COLUMNS = ("ror_id", "openalex_institution_id", "display_name", "status", "reason", "raw_ref")
 
 
@@ -59,7 +63,7 @@ def _validate_scope(
     *, ror_ids: Sequence[str], years: Sequence[int], limit: int,
     approved_bounded_pilot: bool, work_types: Sequence[str],
     cr_independent_limit: int, cr_lookup_limit: int,
-    max_pages: int, max_http_attempts: int,
+    max_pages: int, max_http_attempts: int, eligible_rors: set[str],
 ) -> None:
     max_rors = 5 if approved_bounded_pilot else 2
     max_limit = 1000 if approved_bounded_pilot else 10
@@ -68,6 +72,11 @@ def _validate_scope(
         raise ValueError(f"This mode permits 1-{max_rors} nonblank ROR IDs")
     if len(set(ror_ids)) != len(ror_ids):
         raise ValueError("ROR IDs must be unique")
+    if any(ROR_PATTERN.fullmatch(value) is None for value in ror_ids):
+        raise ValueError("Pilot ROR IDs must use canonical https://ror.org/0xxxxxxxx form")
+    outside = sorted(set(ror_ids) - eligible_rors)
+    if outside:
+        raise ValueError(f"Pilot ROR IDs are outside the approved eligible list: {outside}")
     if not years or any(year < 2016 or year > 2025 for year in years):
         raise ValueError("Pilot years must be complete years within 2016-2025")
     if not approved_bounded_pilot and len(years) != 1:
@@ -86,6 +95,16 @@ def _validate_scope(
         raise ValueError("Tiny pilot HTTP-attempt budget must be between 1 and 30")
     if set(work_types) - ALLOWED_WORK_TYPES:
         raise ValueError("Pilot work types must use the five proposed OpenAlex categories")
+
+
+def _eligible_ror_ids(path: Path) -> set[str]:
+    frame = pd.read_csv(path, dtype="string", keep_default_na=False, encoding="utf-8-sig")
+    if "ror_id" not in frame.columns or frame["ror_id"].duplicated().any():
+        raise ValueError("Eligible ROR file requires a unique ror_id column")
+    values = set(frame["ror_id"].astype(str))
+    if not values or any(ROR_PATTERN.fullmatch(value) is None for value in values):
+        raise ValueError("Eligible ROR file contains noncanonical IDs")
+    return values
 
 
 def _safe_run_id(value: str) -> bool:
@@ -135,14 +154,16 @@ def run_pilot(
     output_base: Path = DEFAULT_OUTPUT_BASE, cr_independent_limit: int = 2,
     cr_lookup_limit: int = 3, max_pages: int = 6, max_http_attempts: int = 24,
     session: Any | None = None, run_id: str | None = None,
+    eligible_ror_path: Path = DEFAULT_ELIGIBLE_RORS,
 ) -> Path:
     """Execute one approved, globally bounded run and persist replay metadata."""
 
+    eligible_rors = _eligible_ror_ids(Path(eligible_ror_path).resolve())
     _validate_scope(
         ror_ids=ror_ids, years=years, limit=limit,
         approved_bounded_pilot=approved_bounded_pilot, work_types=work_types,
         cr_independent_limit=cr_independent_limit, cr_lookup_limit=cr_lookup_limit,
-        max_pages=max_pages, max_http_attempts=max_http_attempts,
+        max_pages=max_pages, max_http_attempts=max_http_attempts, eligible_rors=eligible_rors,
     )
     config_file = Path(config_path).resolve()
     config = yaml.safe_load(config_file.read_text(encoding="utf-8"))
@@ -176,6 +197,7 @@ def run_pilot(
     oa_paths: list[Path] = []
     cr_paths: list[Path] = []
     selections: dict[str, list[int]] = {}
+    inventory: list[dict[str, Any]] = []
     mappings: list[dict[str, Any]] = []
     requests_evidence: list[dict[str, Any]] = []
     streams: dict[str, dict[str, int]] = {
@@ -196,6 +218,13 @@ def run_pilot(
                 max_records=2, request_options=options,
             ))
             _, relative = _save_page(page, root, guard)
+            lookup_path = root / relative
+            inventory.append({
+                "file": relative, "source": "openalex", "stream": "ror_lookup",
+                "sha256": sha256_file(lookup_path), "pulled": len(page.items),
+                "selected_indexes": list(page.selected_indexes or ()), "extract": False,
+                "envelope": "openalex_list",
+            })
             streams["ror_lookup"]["pages"] += 1
             requests_evidence.append(_request_row(page, stream="ror_lookup"))
             lookup_ref = json.dumps({"file": relative, "locator": "/results"}, sort_keys=True, separators=(",", ":"))
@@ -238,6 +267,12 @@ def run_pilot(
                     saved, relative = _save_page(work_page, root, guard)
                     oa_paths.append(saved)
                     selections[relative] = list(work_page.selected_indexes or ())
+                    inventory.append({
+                        "file": relative, "source": "openalex", "stream": "openalex_works",
+                        "sha256": sha256_file(saved), "pulled": len(work_page.items),
+                        "selected_indexes": list(work_page.selected_indexes or ()), "extract": True,
+                        "envelope": "openalex_list",
+                    })
                     requests_evidence.append(_request_row(work_page, stream="openalex_works"))
                     streams["openalex_works"]["pulled"] += len(work_page.items)
                     streams["openalex_works"]["selected"] += len(work_page.selected_indexes or ())
@@ -257,6 +292,12 @@ def run_pilot(
                         saved, relative = _save_page(cr_page, root, guard)
                         cr_paths.append(saved)
                         selections[relative] = list(cr_page.selected_indexes or ())
+                        inventory.append({
+                            "file": relative, "source": "crossref", "stream": "crossref_independent",
+                            "sha256": sha256_file(saved), "pulled": len(cr_page.items),
+                            "selected_indexes": list(cr_page.selected_indexes or ()), "extract": True,
+                            "envelope": "crossref_list",
+                        })
                         evidence = _request_row(cr_page, stream="crossref_independent")
                         evidence["evidence_warning"] = "Affiliation query candidates require record-level verification"
                         requests_evidence.append(evidence)
@@ -288,6 +329,11 @@ def run_pilot(
             saved, relative = _save_page(lookup_page, root, guard)
             cr_paths.append(saved)
             selections[relative] = [0]
+            inventory.append({
+                "file": relative, "source": "crossref", "stream": "crossref_doi_lookup",
+                "sha256": sha256_file(saved), "pulled": 1, "selected_indexes": [0],
+                "extract": True, "envelope": "crossref_lookup",
+            })
             streams["crossref_doi_lookup"]["hits"] += 1
             streams["crossref_doi_lookup"]["selected"] += 1
             requests_evidence.append(_request_row(lookup_page, stream="crossref_doi_lookup"))
@@ -300,16 +346,13 @@ def run_pilot(
         (root / "data" / "interim").mkdir(parents=True, exist_ok=True)
         write_extract_csv(oa_extract, fixed["oa_extract"])
         write_extract_csv(cr_extract, fixed["cr_extract"])
-        write_demo_outputs(
-            {"selection": fixed["selection"], "crosswalk": fixed["crosswalk"]},
-            {
-                "selection": json.dumps({"version": 1, "selected_indexes_by_file": selections}, indent=2, sort_keys=True) + "\n",
-                "crosswalk": pd.DataFrame(mappings, columns=MAPPING_COLUMNS),
-            },
-        )
     except Exception as exc:
         status = "failed"
         failure = {"category": type(exc).__name__, "reason": str(exc)}
+        for name in ("openalex_works", "crossref_independent", "crossref_doi_lookup"):
+            stream = streams[name]
+            stream["unprocessed"] = max(0, stream.get("selected", 0) - stream.get("extracted", 0) - stream.get("extraction_rejected", 0))
+            stream["accounting_complete"] = 0
         raise
     finally:
         report = {
@@ -330,8 +373,14 @@ def run_pilot(
                 "Extracts are pre-cleaning occurrences and must go to Member 4 before official integration.",
             ],
         }
-        write_demo_outputs({"report": fixed["report"]},
-                           {"report": json.dumps(report, indent=2, sort_keys=True) + "\n"})
+        write_demo_outputs(
+            {"selection": fixed["selection"], "crosswalk": fixed["crosswalk"], "report": fixed["report"]},
+            {
+                "selection": json.dumps({"version": 2, "files": inventory}, indent=2, sort_keys=True) + "\n",
+                "crosswalk": pd.DataFrame(mappings, columns=MAPPING_COLUMNS),
+                "report": json.dumps(report, indent=2, sort_keys=True) + "\n",
+            },
+        )
     return root
 
 
@@ -348,6 +397,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--approved-bounded-pilot", action="store_true")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--output-base", type=Path, default=DEFAULT_OUTPUT_BASE)
+    parser.add_argument("--eligible-ror-file", type=Path, default=DEFAULT_ELIGIBLE_RORS)
     args = parser.parse_args(argv)
     root = run_pilot(
         ror_ids=args.ror_ids, years=args.years, limit=args.limit,
@@ -355,6 +405,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         config_path=args.config, output_base=args.output_base,
         cr_independent_limit=args.cr_independent_limit, cr_lookup_limit=args.cr_lookup_limit,
         max_pages=args.max_pages, max_http_attempts=args.max_http_attempts,
+        eligible_ror_path=args.eligible_ror_file,
     )
     print(f"Pilot completed in {root}")
     return 0

@@ -72,6 +72,7 @@ DEFAULT_FIELD_PRIORITY: dict[str, tuple[str, ...]] = {
 DOI_PATTERN = re.compile(r"^10\.\d{4,9}/\S+$")
 ARRAY_JSON_FIELDS = ("authorships", "institutions", "countries", "topics")
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+OPENALEX_INSTITUTION_PATTERN = re.compile(r"^(?:https://openalex\.org/)?I[1-9][0-9]*$")
 
 
 @dataclass(frozen=True)
@@ -148,15 +149,24 @@ def _canonical_doi(value: Any, label: str) -> str | None:
 
 def _validate_nested_cells(row: Any, source: str) -> None:
     for field in ARRAY_JSON_FIELDS:
-        value = _json_value(getattr(row, field), f"{source}.{field}")
-        if value is not None and not isinstance(value, list):
+        raw = getattr(row, field)
+        if _missing(raw):
+            continue
+        value = _json_value(raw, f"{source}.{field}")
+        if value is None:
+            raise ValueError(f"{source}.{field} JSON null is not a missing-value encoding")
+        if not isinstance(value, list):
             raise ValueError(f"{source}.{field} must be a JSON array or missing")
-    abstract = _json_value(row.abstract_inverted_index, f"{source}.abstract_inverted_index")
-    if abstract is not None and not isinstance(abstract, dict):
-        raise ValueError(f"{source}.abstract_inverted_index must be a JSON object or missing")
-    raw_date = _json_value(row.raw_date, f"{source}.raw_date")
-    if raw_date is None and not _missing(row.raw_date):
-        raise ValueError(f"{source}.raw_date JSON null is not a missing-value encoding")
+    if not _missing(row.abstract_inverted_index):
+        abstract = _json_value(row.abstract_inverted_index, f"{source}.abstract_inverted_index")
+        if abstract is None:
+            raise ValueError(f"{source}.abstract_inverted_index JSON null is not a missing-value encoding")
+        if not isinstance(abstract, dict):
+            raise ValueError(f"{source}.abstract_inverted_index must be a JSON object or missing")
+    if not _missing(row.raw_date):
+        raw_date = _json_value(row.raw_date, f"{source}.raw_date")
+        if raw_date is None:
+            raise ValueError(f"{source}.raw_date JSON null is not a missing-value encoding")
 
 
 def _validate_citation(value: Any, source: str) -> int | None:
@@ -354,6 +364,7 @@ def integrate_works(
     *,
     field_priority: Mapping[str, Sequence[str]] | None = None,
     duplicate_lineage: pd.DataFrame | None = None,
+    duplicate_payloads: pd.DataFrame | None = None,
 ) -> IntegrationResult:
     """Outer-merge cleaned source works by non-null DOI only."""
 
@@ -440,15 +451,17 @@ def integrate_works(
         stats=stats,
     )
     if duplicate_lineage is not None:
-        result = apply_duplicate_lineage(result, duplicate_lineage)
+        result = apply_duplicate_lineage(result, duplicate_lineage, duplicate_payloads=duplicate_payloads)
     return result
 
 
 def apply_duplicate_lineage(
     result: IntegrationResult,
     lineage: pd.DataFrame,
+    *,
+    duplicate_payloads: pd.DataFrame | None = None,
 ) -> IntegrationResult:
-    """Resolve contributing duplicate occurrences through an order-independent graph."""
+    """Resolve duplicate edges by physical occurrence, then aggregate logical IDs."""
 
     required = {"source", "source_id", "raw_ref", "survivor_source_id"}
     if not required <= set(lineage.columns):
@@ -456,22 +469,23 @@ def apply_duplicate_lineage(
     works = result.works.copy(deep=True)
     mapping = result.mapping.copy(deep=True)
     mapping_index = {(str(row.source), str(row.source_id)): index for index, row in mapping.iterrows()}
-    original_keys = set(mapping_index)
     work_index = {str(work_id): index for index, work_id in works["work_id"].items()}
 
-    edges: dict[tuple[str, str], tuple[str, str]] = {}
-    refs_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    rows_by_key: dict[tuple[str, str], list[Any]] = {}
-    survivor_occurrences: list[tuple[tuple[str, str], str]] = []
-    physical_owner: dict[str, tuple[str, str]] = {}
+    node_meta: dict[str, tuple[str, str, dict[str, Any]]] = {}
+    terminal_work: dict[str, str] = {}
+    logical_nodes: dict[tuple[str, str], list[str]] = {}
     for mapped in mapping.itertuples(index=False):
-        key = (str(mapped.source), str(mapped.source_id))
-        for ref in _raw_ref_objects(mapped.raw_ref, key[1]):
-            identity = occurrence_key(ref, source_id=key[1])
-            if identity in physical_owner and physical_owner[identity] != key:
-                raise ValueError("One physical occurrence is assigned to multiple logical mapping keys")
-            physical_owner[identity] = key
+        logical = (str(mapped.source), str(mapped.source_id))
+        for ref in _raw_ref_objects(mapped.raw_ref, logical[1]):
+            identity = occurrence_key(ref, source_id=logical[1])
+            previous = node_meta.get(identity)
+            if previous is not None and previous[:2] != logical:
+                raise ValueError("One physical occurrence is assigned to multiple logical keys")
+            node_meta[identity] = (*logical, ref)
+            terminal_work[identity] = str(mapped.work_id)
+            logical_nodes.setdefault(logical, []).append(identity)
 
+    edge_rows: list[tuple[Any, str, str, str, str, dict[str, Any], Any]] = []
     ignored_rejects = 0
     for row in lineage.itertuples(index=False):
         source = _string_or_none(getattr(row, "source", None))
@@ -482,127 +496,198 @@ def apply_duplicate_lineage(
             continue
         if source not in {"openalex", "crossref"} or not source_id:
             raise ValueError("Contributing duplicate lineage requires valid source and source_id")
-        key = (source, source_id)
-        survivor_key = (source, survivor_id)
-        previous_edge = edges.get(key)
-        if previous_edge is not None and previous_edge != survivor_key:
-            raise ValueError("Contradictory duplicate survivor edges")
-        edges[key] = survivor_key
         refs = _raw_ref_objects(getattr(row, "raw_ref"), source_id)
-        known = {occurrence_key(ref, source_id=source_id) for ref in refs_by_key.get(key, [])}
-        for ref in refs:
-            identity = occurrence_key(ref, source_id=source_id)
-            owner = physical_owner.get(identity)
-            if owner is not None and owner != key:
-                raise ValueError("One physical occurrence appears under multiple source IDs")
-            physical_owner[identity] = key
-            if identity not in known:
-                refs_by_key.setdefault(key, []).append(ref)
-                known.add(identity)
-        rows_by_key.setdefault(key, []).append(row)
-        survivor_ref = getattr(row, "survivor_raw_ref", None)
-        if not _missing(survivor_ref):
-            for ref in _raw_ref_objects(survivor_ref, survivor_id):
-                survivor_occurrences.append((survivor_key, occurrence_key(ref, source_id=survivor_id)))
+        if len(refs) != 1:
+            raise ValueError("Each duplicate edge must identify exactly one physical contributor occurrence")
+        ref = refs[0]
+        identity = occurrence_key(ref, source_id=source_id)
+        previous = node_meta.get(identity)
+        if previous is not None and previous[:2] != (source, source_id):
+            raise ValueError("One physical occurrence appears under multiple source IDs")
+        node_meta[identity] = (source, source_id, ref)
+        logical_nodes.setdefault((source, source_id), []).append(identity)
+        edge_rows.append((row, source, source_id, survivor_id, identity, ref, getattr(row, "survivor_raw_ref", None)))
 
-    for survivor_key, identity in survivor_occurrences:
-        if physical_owner.get(identity) != survivor_key:
-            raise ValueError("survivor_raw_ref does not identify the declared survivor occurrence")
+    edges: dict[str, str] = {}
+    rows_by_occurrence: dict[str, list[Any]] = {}
+    for row, source, source_id, survivor_id, identity, ref, survivor_value in edge_rows:
+        survivor_logical = (source, survivor_id)
+        if _missing(survivor_value):
+            candidates = list(dict.fromkeys(logical_nodes.get(survivor_logical, [])))
+            if len(candidates) != 1:
+                raise ValueError("Physical survivor_raw_ref is required when the logical survivor is ambiguous")
+            survivor_identity = candidates[0]
+        else:
+            survivor_refs = _raw_ref_objects(survivor_value, survivor_id)
+            if len(survivor_refs) != 1:
+                raise ValueError("Each duplicate edge must identify exactly one physical survivor occurrence")
+            survivor_ref = survivor_refs[0]
+            survivor_identity = occurrence_key(survivor_ref, source_id=survivor_id)
+            existing = node_meta.get(survivor_identity)
+            if existing is None:
+                raise ValueError("survivor_raw_ref does not identify a declared or cleaned occurrence")
+            if existing[:2] != survivor_logical:
+                raise ValueError("survivor_raw_ref contradicts survivor source metadata")
+        previous_edge = edges.get(identity)
+        if previous_edge is not None and previous_edge != survivor_identity:
+            raise ValueError("Contradictory duplicate survivor edges for one physical occurrence")
+        edges[identity] = survivor_identity
+        rows_by_occurrence.setdefault(identity, []).append(row)
 
-    terminals: dict[tuple[str, str], tuple[str, str]] = {}
+    resolved_work: dict[str, str] = {}
 
-    def terminal(key: tuple[str, str], trail: tuple[tuple[str, str], ...] = ()) -> tuple[str, str]:
-        if key in terminals:
-            return terminals[key]
-        if key in trail:
+    def resolve_occurrence(identity: str, trail: tuple[str, ...] = ()) -> str:
+        if identity in resolved_work:
+            return resolved_work[identity]
+        if identity in trail:
             raise ValueError("Cycle detected in duplicate lineage graph")
-        if key in original_keys:
-            terminals[key] = key
-            return key
-        next_key = edges.get(key)
-        if next_key is None:
-            raise ValueError(f"Dangling duplicate survivor reference: {key}")
-        if next_key == key:
-            raise ValueError("Self-loop duplicate lineage must point to an accepted mapping key")
-        resolved = terminal(next_key, (*trail, key))
-        terminals[key] = resolved
-        return resolved
+        if identity in terminal_work:
+            resolved_work[identity] = terminal_work[identity]
+            return terminal_work[identity]
+        survivor = edges.get(identity)
+        if survivor is None:
+            raise ValueError("Dangling duplicate occurrence has no cleaned terminal survivor")
+        if survivor == identity:
+            raise ValueError("Self-loop duplicate occurrence is not a cleaned terminal")
+        work_id = resolve_occurrence(survivor, (*trail, identity))
+        resolved_work[identity] = work_id
+        return work_id
 
-    for key in edges:
-        terminal(key)
+    for identity in sorted(edges):
+        resolve_occurrence(identity)
+
+    payload_rows: dict[str, list[Any]] = {key: list(value) for key, value in rows_by_occurrence.items()}
+    if duplicate_payloads is not None:
+        payload_required = {"source", "source_id", "raw_ref"}
+        if not payload_required <= set(duplicate_payloads.columns):
+            raise ValueError("duplicate payload handoff requires source, source_id and raw_ref")
+        for row in duplicate_payloads.itertuples(index=False):
+            source = _string_or_none(getattr(row, "source", None))
+            source_id = _string_or_none(getattr(row, "source_id", None))
+            if source not in {"openalex", "crossref"} or not source_id:
+                raise ValueError("Duplicate payload row has invalid source metadata")
+            refs = _raw_ref_objects(getattr(row, "raw_ref"), source_id)
+            if len(refs) != 1:
+                raise ValueError("Duplicate payload row must identify one physical occurrence")
+            identity = occurrence_key(refs[0], source_id=source_id)
+            if identity not in node_meta or node_meta[identity][:2] != (source, source_id):
+                raise ValueError("Duplicate payload refers to an unknown or contradictory occurrence")
+            payload_rows.setdefault(identity, []).append(row)
 
     added_mappings = 0
     added_occurrences = 0
-    payload_seen: set[tuple[str, str, str, str]] = set()
-    for key in sorted(refs_by_key):
-        terminal_key = terminals[key]
-        terminal_index = mapping_index[terminal_key]
-        work_id = str(mapping.at[terminal_index, "work_id"])
-        refs = refs_by_key[key]
-        if key in mapping_index:
-            target_index = mapping_index[key]
-            if str(mapping.at[target_index, "work_id"]) != work_id:
-                raise ValueError("Duplicate source ID would map to conflicting works")
-            existing = _json_value(mapping.at[target_index, "raw_ref"], "mapping.raw_ref", nullable=False)
-            existing_refs = existing if isinstance(existing, list) else [existing]
-        else:
+    logical_work: dict[tuple[str, str], str] = {
+        key: str(mapping.at[index, "work_id"]) for key, index in mapping_index.items()
+    }
+    for identity in sorted(edges):
+        source, source_id, ref = node_meta[identity]
+        logical = (source, source_id)
+        work_id = resolved_work[identity]
+        previous_work = logical_work.get(logical)
+        if previous_work is not None and previous_work != work_id:
+            raise ValueError("One logical source ID resolves to multiple works")
+        logical_work[logical] = work_id
+        if logical not in mapping_index:
             target_index = len(mapping)
-            mapping.loc[target_index] = {
-                "source": key[0], "source_id": key[1], "work_id": work_id, "raw_ref": "[]"
-            }
-            mapping_index[key] = target_index
-            existing_refs = []
+            mapping.loc[target_index] = {"source": source, "source_id": source_id, "work_id": work_id, "raw_ref": "[]"}
+            mapping_index[logical] = target_index
             added_mappings += 1
-        identities = {occurrence_key(ref, source_id=key[1]) for ref in existing_refs}
-        for ref in refs:
-            identity = occurrence_key(ref, source_id=key[1])
-            if identity not in identities:
-                existing_refs.append(ref)
-                identities.add(identity)
-                added_occurrences += 1
-        mapping.at[target_index, "raw_ref"] = _json_dump(existing_refs)
-
+        target_index = mapping_index[logical]
+        existing = _json_value(mapping.at[target_index, "raw_ref"], "mapping.raw_ref", nullable=False)
+        refs = existing if isinstance(existing, list) else [existing]
+        identities = {occurrence_key(item, source_id=source_id) for item in refs}
+        if identity not in identities:
+            refs.append(ref)
+            added_occurrences += 1
+        mapping.at[target_index, "raw_ref"] = _json_dump(refs)
         target_work_index = work_index[work_id]
         source_refs = _json_value(works.at[target_work_index, "source_refs"], "source_refs", nullable=False)
-        source_ref_ids = {
-            occurrence_key(ref, source_id=_string_or_none(ref.get("source_id"))) for ref in source_refs
-        }
-        for ref in refs:
-            identity = occurrence_key(ref, source_id=key[1])
-            if identity not in source_ref_ids:
-                source_refs.append(ref)
-                source_ref_ids.add(identity)
-        works.at[target_work_index, "source_refs"] = _json_dump(source_refs)
+        source_ref_ids = {occurrence_key(item, source_id=_string_or_none(item.get("source_id"))) for item in source_refs}
+        if identity not in source_ref_ids:
+            source_refs.append(ref)
+            works.at[target_work_index, "source_refs"] = _json_dump(source_refs)
 
-        for edge_row in rows_by_key[key]:
-            for field in ("institutions", "authorships"):
-                if field not in lineage.columns:
-                    continue
-                value = getattr(edge_row, field, None)
+    affiliation_evidence: dict[tuple[str, str, str], str] = {}
+    payload_seen: set[tuple[str, str, str]] = set()
+    for identity in sorted(edges):
+        source, source_id, ref = node_meta[identity]
+        work_id = resolved_work[identity]
+        target_work_index = work_index[work_id]
+        rows = payload_rows.get(identity, [])
+        institution_payloads: list[list[Any]] = []
+        authorship_payloads: list[list[Any]] = []
+        for row in rows:
+            record_payload = getattr(row, "record_payload", None)
+            decoded_payload = None
+            if not _missing(record_payload):
+                decoded_payload = _json_value(record_payload, "duplicate record_payload", nullable=False)
+                if not isinstance(decoded_payload, dict):
+                    raise ValueError("duplicate record_payload must be a JSON object")
+            for field, bucket in (("institutions", institution_payloads), ("authorships", authorship_payloads)):
+                value = getattr(row, field, None)
+                if _missing(value) and isinstance(decoded_payload, dict):
+                    value = decoded_payload.get(field)
                 if _missing(value):
                     continue
-                extra_values = _json_value(value, f"duplicate {field}")
-                if not isinstance(extra_values, list):
+                parsed = _json_value(value, f"duplicate {field}", nullable=False)
+                if not isinstance(parsed, list):
                     raise ValueError(f"duplicate {field} payload must be a JSON array")
-                if extra_values and len(refs) != 1:
-                    raise ValueError("Duplicate payload requires exactly one contributor raw_ref")
-                current = _json_value(works.at[target_work_index, field], field, nullable=False)
-                for position, item in enumerate(extra_values):
-                    original = item if isinstance(item, dict) else {"value": item}
-                    tagged = dict(original)
-                    coordinate = str(tagged.get("affiliation_locator") or tagged.get("institution_index") or tagged.get("affiliation_index") or position)
-                    identity = occurrence_key(refs[0], source_id=key[1])
-                    evidence_key = (identity, field, coordinate, _json_dump(original))
-                    if evidence_key in payload_seen:
-                        continue
-                    payload_seen.add(evidence_key)
-                    tagged["source"] = key[0]
-                    tagged["source_id"] = key[1]
-                    tagged["contributor_raw_ref"] = refs[0]
-                    if field == "institutions":
-                        tagged["affiliation_locator"] = coordinate
-                    current.append(tagged)
-                works.at[target_work_index, field] = _json_dump(current)
+                bucket.append(parsed)
+        if not institution_payloads:
+            raise ValueError("Contributing duplicate occurrence has no recoverable institutions payload")
+
+        current_institutions = _json_value(works.at[target_work_index, "institutions"], "institutions", nullable=False)
+        for payload in institution_payloads:
+            for item in payload:
+                if not isinstance(item, dict):
+                    raise ValueError("Duplicate institution payload items must be JSON objects")
+                tagged = dict(item)
+                explicit = _string_or_none(tagged.get("affiliation_locator"))
+                if source == "openalex":
+                    locator = explicit or (
+                        f"/authorships/{tagged.get('author_index')}/institutions/{tagged.get('institution_index')}"
+                        if isinstance(tagged.get("author_index"), int) and isinstance(tagged.get("institution_index"), int)
+                        else None
+                    )
+                    valid_locator = locator is not None and re.fullmatch(r"/authorships/[0-9]+/institutions/[0-9]+", locator)
+                else:
+                    locator = explicit or (
+                        f"/author/{tagged.get('author_index')}/affiliation/{tagged.get('affiliation_index')}"
+                        if isinstance(tagged.get("author_index"), int) and isinstance(tagged.get("affiliation_index"), int)
+                        else None
+                    )
+                    valid_locator = locator is not None and re.fullmatch(r"/author/[0-9]+/affiliation/[0-9]+", locator)
+                if not valid_locator:
+                    raise ValueError("Duplicate affiliation lacks a valid original source coordinate")
+                original = {key: value for key, value in tagged.items() if key not in {"source", "source_id", "contributor_raw_ref", "affiliation_locator"}}
+                evidence_key = (source, identity, locator)
+                canonical = _json_dump(original)
+                previous = affiliation_evidence.get(evidence_key)
+                if previous is not None and previous != canonical:
+                    raise ValueError("Conflicting affiliation payload for one physical occurrence coordinate")
+                if previous is not None:
+                    continue
+                affiliation_evidence[evidence_key] = canonical
+                tagged["source"] = source
+                tagged["source_id"] = source_id
+                tagged["contributor_raw_ref"] = ref
+                tagged["affiliation_locator"] = locator
+                current_institutions.append(tagged)
+        works.at[target_work_index, "institutions"] = _json_dump(current_institutions)
+
+        current_authorships = _json_value(works.at[target_work_index, "authorships"], "authorships", nullable=False)
+        for payload in authorship_payloads:
+            for position, item in enumerate(payload):
+                tagged = dict(item) if isinstance(item, dict) else {"value": item}
+                key = (identity, str(position), _json_dump(tagged))
+                if key in payload_seen:
+                    continue
+                payload_seen.add(key)
+                tagged["source"] = source
+                tagged["source_id"] = source_id
+                tagged["contributor_raw_ref"] = ref
+                current_authorships.append(tagged)
+        works.at[target_work_index, "authorships"] = _json_dump(current_authorships)
 
     if mapping.duplicated(["source", "source_id"]).any():
         raise ValueError("Duplicate lineage broke mapping primary-key uniqueness")
@@ -670,7 +755,13 @@ def resolve_institutions(
             source_id = _string_or_none(item.get("source_id")) or ""
             institution_id = _string_or_none(item.get("institution_id") or item.get("id"))
             direct_ror = _string_or_none(item.get("ror_id") or item.get("ror"))
-            mapped_ror = oa_map.get(institution_id) if institution_id else None
+            mapped_ror = (
+                oa_map.get(institution_id)
+                if source == "openalex"
+                and institution_id is not None
+                and OPENALEX_INSTITUTION_PATTERN.fullmatch(institution_id)
+                else None
+            )
             conflict = direct_ror is not None and mapped_ror is not None and direct_ror != mapped_ror
             ror_id = None if conflict else (direct_ror or mapped_ror)
             if mapped_ror is not None:
@@ -808,6 +899,53 @@ def _write_csv(frame: pd.DataFrame, path: Path) -> None:
     frame.to_csv(path, index=False, encoding="utf-8", lineterminator="\n")
 
 
+def _within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _overlaps(left: Path, right: Path) -> bool:
+    return left == right or _within(left, right) or _within(right, left)
+
+
+def _preflight_real_staging(
+    paths: Mapping[str, Path],
+    *,
+    output_root: Path,
+    project_root: Path,
+    config_path: Path,
+) -> dict[str, Path]:
+    """Approve a nonofficial real staging bundle without weakening official guards."""
+
+    context = SyntheticPaths.from_config(project_root, config_path, output_root)
+    root = output_root.resolve()
+    if any(_overlaps(root, protected) for protected in context.protected):
+        raise OutputGuardError("Real staging root overlaps an official/configured protected location")
+    if root.is_symlink() or any(parent.is_symlink() for parent in root.parents):
+        raise OutputGuardError("Real staging root cannot traverse a symlink")
+    approved: dict[str, Path] = {}
+    seen: set[Path] = set()
+    for name, target in paths.items():
+        resolved = target.resolve()
+        staging = resolved.with_name(resolved.name + ".staging")
+        if resolved == root or not _within(resolved, root):
+            raise OutputGuardError("Real staging target escapes the explicit staging root")
+        if any(_overlaps(resolved, protected) or _overlaps(staging, protected) for protected in context.protected):
+            raise OutputGuardError("Real staging target overlaps a protected location")
+        if resolved in seen or staging in seen or resolved.is_symlink() or staging.exists() or staging.is_symlink():
+            raise OutputGuardError("Real staging destinations conflict or have occupied staging paths")
+        if resolved.exists() and not resolved.is_file():
+            raise OutputGuardError("Real staging target is not a regular file")
+        if any(parent.exists() and not parent.is_dir() for parent in resolved.parents):
+            raise OutputGuardError("Real staging target has a non-directory parent")
+        approved[name] = resolved
+        seen.update({resolved, staging})
+    return approved
+
+
 def write_integration_outputs(
     result: IntegrationResult,
     output_root: str | Path,
@@ -840,9 +978,22 @@ def write_integration_outputs(
             "report": report,
         })
         return approved
-    if not approved_official_write:
-        raise OutputGuardError("Real/official integration output requires explicit M6 approval")
     project = Path(project_root).resolve()
+    context = SyntheticPaths.from_config(project, Path(config_path), root)
+    official_overlap = any(_overlaps(root, protected) for protected in context.protected)
+    if not official_overlap:
+        approved = _preflight_real_staging(
+            paths, output_root=root, project_root=project, config_path=Path(config_path)
+        )
+        write_demo_outputs(approved, {
+            "works": result.works.loc[:, INTEGRATED_COLUMNS],
+            "mapping": result.mapping.loc[:, MAPPING_COLUMNS],
+            "unmatched": result.unmatched.loc[:, UNMATCHED_COLUMNS],
+            "report": report,
+        })
+        return approved
+    if not approved_official_write:
+        raise OutputGuardError("Official integration output requires explicit M6 approval")
     if root != project:
         raise OutputGuardError("Approved official output root must be the project root")
     _write_csv(result.works.loc[:, INTEGRATED_COLUMNS], paths["works"])
@@ -922,6 +1073,8 @@ def read_openalex_ror_crosswalk(path: str | Path) -> dict[str, str]:
             continue
         if not institution_id or not ror_id:
             raise ValueError("Matched crosswalk rows require both IDs")
+        if not OPENALEX_INSTITUTION_PATTERN.fullmatch(institution_id):
+            raise ValueError("Matched crosswalk institution ID is outside the OpenAlex namespace")
         output[institution_id] = ror_id
     return output
 
@@ -932,6 +1085,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--crossref", type=Path, required=True)
     parser.add_argument("--universities", type=Path, required=True)
     parser.add_argument("--duplicate-lineage", type=Path)
+    parser.add_argument("--duplicate-payloads", type=Path)
     parser.add_argument("--openalex-ror-crosswalk", type=Path)
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--dataset-mode", choices=("synthetic", "pilot", "real"), required=True)
@@ -941,10 +1095,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     lineage = read_handoff_csv(args.duplicate_lineage) if args.duplicate_lineage else None
+    payloads = read_handoff_csv(args.duplicate_payloads) if args.duplicate_payloads else None
     result = integrate_works(
         read_cleaned_csv(args.openalex),
         read_cleaned_csv(args.crossref),
         duplicate_lineage=lineage,
+        duplicate_payloads=payloads,
     )
     crosswalk = read_openalex_ror_crosswalk(args.openalex_ror_crosswalk) if args.openalex_ror_crosswalk else None
     result = resolve_institutions(

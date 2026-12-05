@@ -139,6 +139,7 @@ def test_duplicate_lineage_adds_repeated_occurrence_to_existing_mapping(cleaned_
         "source_id": "OA-1",
         "raw_ref": '{"file":"data/raw/openalex/pilot/page2.json","locator":"/results/0","source_id":"OA-1"}',
         "survivor_source_id": "OA-1",
+        "survivor_raw_ref": oa.loc[0, "raw_ref"],
         "institutions": "[]",
         "authorships": "[]",
     }])
@@ -155,7 +156,8 @@ def test_duplicate_lineage_preserves_distinct_original_source_id_and_affiliation
         "source_id": "OA-9",
         "raw_ref": '{"file":"data/raw/openalex/pilot/page2.json","locator":"/results/1","source_id":"OA-9"}',
         "survivor_source_id": "OA-1",
-        "institutions": '[{"institution_id":"I9","ror_id":"https://ror.org/09"}]',
+        "survivor_raw_ref": oa.loc[0, "raw_ref"],
+        "institutions": '[{"institution_id":"I9","ror_id":"https://ror.org/09","author_index":0,"institution_index":0}]',
         "authorships": "[]",
     }])
     result = integration.integrate_works(oa, cr, duplicate_lineage=lineage)
@@ -164,6 +166,35 @@ def test_duplicate_lineage_preserves_distinct_original_source_id_and_affiliation
     assert original["work_id"] == survivor["work_id"]
     work = result.works[result.works["work_id"] == survivor["work_id"]].iloc[0]
     assert any(item.get("source_id") == "OA-9" for item in json.loads(work["institutions"]))
+
+
+def test_crossref_duplicate_keeps_original_affiliation_coordinate(cleaned_sources):
+    oa, cr = cleaned_sources
+    contributor_ref = (
+        '{"file":"data/raw/crossref/pilot/page2.json",'
+        '"locator":"/message/items/1","source_id":"CR-9"}'
+    )
+    lineage = pd.DataFrame([{
+        "source": "crossref",
+        "source_id": "CR-9",
+        "raw_ref": contributor_ref,
+        "survivor_source_id": "CR-1",
+        "survivor_raw_ref": cr.loc[0, "raw_ref"],
+        "institutions": '[{"institution_id":"I-UNKNOWN","country_code":null,'
+                        '"author_index":0,"affiliation_index":1}]',
+        "authorships": "[]",
+    }])
+    result = integration.integrate_works(oa, cr, duplicate_lineage=lineage)
+    resolved = integration.resolve_institutions(
+        result,
+        pd.DataFrame({"university_id": ["U1"], "ror_id": ["https://ror.org/01"]}),
+    )
+    unmatched = resolved.unmatched[
+        (resolved.unmatched["source"] == "crossref")
+        & (resolved.unmatched["source_id"] == "CR-9")
+    ].iloc[0]
+    assert json.loads(unmatched["raw_ref"])["locator"] == "/message/items/1"
+    assert unmatched["affiliation_locator"] == "/author/0/affiliation/1"
 
 
 def test_duplicate_lineage_requires_resolvable_survivor(cleaned_sources):
@@ -336,6 +367,59 @@ def test_write_bundle_includes_empty_unmatched_header(cleaned_sources, tmp_path)
     assert unmatched.empty
 
 
+def test_real_mode_allows_disposable_nonofficial_staging(cleaned_sources, tmp_path):
+    result = integration.integrate_works(*cleaned_sources)
+    root = tmp_path / "real-staging"
+    paths = integration.write_integration_outputs(result, root, dataset_mode="real")
+    assert all(path.is_file() for path in paths.values())
+    assert pd.read_csv(paths["works"])["work_id"].nunique() == 5
+
+
+def test_real_mode_cli_writes_disposable_nonofficial_staging(cleaned_sources, tmp_path):
+    oa, cr = cleaned_sources
+    project = tmp_path / "project"
+    project.mkdir()
+    config = project / "config.yaml"
+    config.write_text(
+        "paths:\n  raw: data/raw\n  interim: data/interim\n  final: data/final\n"
+        "  rejected: data/rejected\n  reports: reports\n  manifest: data/raw/MANIFEST.csv\n",
+        encoding="utf-8",
+    )
+    oa_path, cr_path = tmp_path / "oa.csv", tmp_path / "cr.csv"
+    universities = tmp_path / "universities.csv"
+    oa.to_csv(oa_path, index=False)
+    cr.to_csv(cr_path, index=False)
+    universities.write_text("university_id,ror_id\nU1,https://ror.org/01\n", encoding="utf-8")
+    staging = tmp_path / "cli-staging"
+    assert integration.main([
+        "--openalex", str(oa_path), "--crossref", str(cr_path),
+        "--universities", str(universities), "--output-root", str(staging),
+        "--dataset-mode", "real", "--project-root", str(project),
+        "--config", str(config),
+    ]) == 0
+    assert (staging / "data" / "interim" / "integrated_works.csv").is_file()
+
+
+def test_real_mode_rejects_official_overlap_without_approval(cleaned_sources, tmp_path):
+    result = integration.integrate_works(*cleaned_sources)
+    project = tmp_path / "project"
+    project.mkdir()
+    config = project / "config.yaml"
+    config.write_text(
+        "paths:\n  raw: data/raw\n  interim: data/interim\n  final: data/final\n"
+        "  rejected: data/rejected\n  reports: reports\n  manifest: data/raw/MANIFEST.csv\n",
+        encoding="utf-8",
+    )
+    sentinel = project / "data" / "interim" / "sentinel.txt"
+    sentinel.parent.mkdir(parents=True)
+    sentinel.write_bytes(b"keep")
+    with pytest.raises(PermissionError, match="Official"):
+        integration.write_integration_outputs(
+            result, project, dataset_mode="real", project_root=project, config_path=config
+        )
+    assert sentinel.read_bytes() == b"keep"
+
+
 def test_repeated_offline_write_is_deterministic(cleaned_sources, tmp_path):
     first = integration.integrate_works(*cleaned_sources)
     second = integration.integrate_works(*cleaned_sources)
@@ -346,35 +430,43 @@ def test_repeated_offline_write_is_deterministic(cleaned_sources, tmp_path):
     assert p1["mapping"].read_bytes() == p2["mapping"].read_bytes()
 
 
-def test_duplicate_lineage_graph_is_order_independent(cleaned_sources):
+def test_duplicate_lineage_graph_is_order_independent():
+    records = [
+        _oa("B", "raw", institutions=[{"id": "U3", "ror": None, "display_name": "U3", "country_code": None}]),
+        _oa("A", "raw", institutions=[{"id": "U1", "ror": None, "display_name": "U1", "country_code": None}]),
+        _oa("A", "raw", institutions=[{"id": "U2", "ror": None, "display_name": "U2", "country_code": None}]),
+    ]
+    extracts = collect.extract_openalex_items(records, raw_file="data/raw/openalex/bridge.json")
+    cleaned = extracts.iloc[[0]].copy()
+    cleaned["doi"] = "10.1234/bridge"
+    empty_crossref = pd.DataFrame(columns=collect.EXTRACT_COLUMNS)
+    refs = list(extracts["raw_ref"])
     rows = [
         {
-            "source": "openalex", "source_id": "OA-X",
-            "raw_ref": '{"file":"data/raw/openalex/x.json","locator":"/results/0","source_id":"OA-X"}',
-            "survivor_source_id": "OA-Y",
+            "source": "openalex", "source_id": "A", "raw_ref": refs[2],
+            "survivor_source_id": "A", "survivor_raw_ref": refs[1],
+            "institutions": extracts.loc[2, "institutions"], "authorships": extracts.loc[2, "authorships"],
         },
         {
-            "source": "openalex", "source_id": "OA-Y",
-            "raw_ref": '{"file":"data/raw/openalex/y.json","locator":"/results/0","source_id":"OA-Y"}',
-            "survivor_source_id": "OA-1",
+            "source": "openalex", "source_id": "A", "raw_ref": refs[1],
+            "survivor_source_id": "B", "survivor_raw_ref": refs[0],
+            "institutions": extracts.loc[1, "institutions"], "authorships": extracts.loc[1, "authorships"],
         },
     ]
-    first = integration.integrate_works(*cleaned_sources, duplicate_lineage=pd.DataFrame(rows))
-    second = integration.integrate_works(*cleaned_sources, duplicate_lineage=pd.DataFrame(list(reversed(rows))))
+    first = integration.integrate_works(cleaned, empty_crossref, duplicate_lineage=pd.DataFrame(rows))
+    second = integration.integrate_works(cleaned, empty_crossref, duplicate_lineage=pd.DataFrame(list(reversed(rows))))
     left = first.mapping.sort_values(["source", "source_id"]).reset_index(drop=True)
     right = second.mapping.sort_values(["source", "source_id"]).reset_index(drop=True)
     pd.testing.assert_frame_equal(left, right)
-    work_ids = left[left["source_id"].isin(["OA-X", "OA-Y", "OA-1", "CR-1"])]["work_id"]
-    assert work_ids.nunique() == 1
-    oa, cr = cleaned_sources
-    extra = pd.DataFrame([
-        {**oa.iloc[0].to_dict(), "source_id": "OA-X", "raw_ref": rows[0]["raw_ref"]},
-        {**oa.iloc[0].to_dict(), "source_id": "OA-Y", "raw_ref": rows[1]["raw_ref"]},
-    ], columns=oa.columns)
-    extracts = pd.concat([oa, cr, extra], ignore_index=True)
+    assert left["work_id"].nunique() == 1
+    a_refs = json.loads(left[left["source_id"] == "A"].iloc[0]["raw_ref"])
+    assert {ref["locator"] for ref in a_refs} == {"/results/1", "/results/2"}
+    work = first.works.iloc[0]
+    assert {ref["locator"] for ref in json.loads(work["source_refs"])} == {"/results/0", "/results/1", "/results/2"}
+    assert {item["institution_id"] for item in json.loads(work["institutions"])} == {"U1", "U2", "U3"}
     expanded = abstract_rebuilder.expand_mapping(first.mapping, extracts, allow_missing_occurrences=False)
-    assert expanded["raw_ref"].nunique() == len(expanded)
-    assert {"OA-X", "OA-Y"} <= set(expanded["source_id"])
+    assert len(expanded) == 3
+    assert expanded["raw_ref"].nunique() == 3
 
 
 def test_duplicate_lineage_rejects_cycles_and_fake_survivor_locator(cleaned_sources):
@@ -399,7 +491,8 @@ def test_duplicate_affiliation_evidence_is_deduplicated_with_original_provenance
         "source": "openalex", "source_id": "OA-X",
         "raw_ref": '{"file":"data/raw/openalex/x.json","locator":"/results/3","source_id":"OA-X"}',
         "survivor_source_id": "OA-1",
-        "institutions": '[{"institution_id":"IX","country_code":null,"affiliation_locator":"/authorships/0/affiliations/0"}]',
+        "survivor_raw_ref": cleaned_sources[0].loc[0, "raw_ref"],
+        "institutions": '[{"institution_id":"IX","country_code":null,"affiliation_locator":"/authorships/0/institutions/0"}]',
     }
     result = integration.integrate_works(*cleaned_sources, duplicate_lineage=pd.DataFrame([edge, edge]))
     target_work = result.mapping[result.mapping["source_id"] == "OA-X"].iloc[0]["work_id"]
@@ -407,6 +500,39 @@ def test_duplicate_affiliation_evidence_is_deduplicated_with_original_provenance
     matching = [item for item in json.loads(work["institutions"]) if item.get("source_id") == "OA-X"]
     assert len(matching) == 1
     assert matching[0]["contributor_raw_ref"]["locator"] == "/results/3"
+
+
+def test_bare_duplicate_edge_requires_recoverable_payload(cleaned_sources):
+    oa, cr = cleaned_sources
+    raw_ref = '{"file":"data/raw/openalex/bare.json","locator":"/results/0","source_id":"OA-X"}'
+    lineage = pd.DataFrame([{
+        "source": "openalex", "source_id": "OA-X", "raw_ref": raw_ref,
+        "survivor_source_id": "OA-1", "survivor_raw_ref": oa.loc[0, "raw_ref"],
+    }])
+    with pytest.raises(ValueError, match="no recoverable institutions payload"):
+        integration.integrate_works(oa, cr, duplicate_lineage=lineage)
+    payloads = pd.DataFrame([{
+        "source": "openalex", "source_id": "OA-X", "raw_ref": raw_ref,
+        "institutions": "[]", "authorships": "[]",
+    }])
+    result = integration.integrate_works(
+        oa, cr, duplicate_lineage=lineage, duplicate_payloads=payloads
+    )
+    assert "OA-X" in set(result.mapping["source_id"])
+
+
+def test_conflicting_duplicate_affiliation_coordinate_is_rejected(cleaned_sources):
+    oa, cr = cleaned_sources
+    common = {
+        "source": "openalex", "source_id": "OA-X",
+        "raw_ref": '{"file":"data/raw/openalex/conflict.json","locator":"/results/0","source_id":"OA-X"}',
+        "survivor_source_id": "OA-1", "survivor_raw_ref": oa.loc[0, "raw_ref"],
+        "authorships": "[]",
+    }
+    first = {**common, "institutions": '[{"institution_id":"I1","author_index":0,"institution_index":0}]'}
+    second = {**common, "institutions": '[{"institution_id":"I2","author_index":0,"institution_index":0}]'}
+    with pytest.raises(ValueError, match="Conflicting affiliation payload"):
+        integration.integrate_works(oa, cr, duplicate_lineage=pd.DataFrame([first, second]))
 
 
 @pytest.mark.parametrize(
@@ -418,6 +544,9 @@ def test_duplicate_affiliation_evidence_is_deduplicated_with_original_provenance
         ("countries", '"EG"', "JSON array"),
         ("abstract_inverted_index", "[]", "JSON object"),
         ("topics", '[{"id":1,"id":2}]', "strict JSON"),
+        ("topics", "null", "JSON null"),
+        ("institutions", "null", "JSON null"),
+        ("abstract_inverted_index", "null", "JSON null"),
     ],
 )
 def test_typed_cleaned_boundary_is_strict(cleaned_sources, column, value, match):
@@ -461,6 +590,37 @@ def test_ror_crosswalk_conflict_is_unresolved(cleaned_sources):
     assert len(conflicts) >= 1
     institutions = json.loads(resolved.works.iloc[0]["institutions"])
     assert not any(item.get("institution_id") == "https://openalex.org/I1" and item.get("university_id") for item in institutions)
+
+
+def test_openalex_crosswalk_never_resolves_same_literal_crossref_id():
+    oa = collect.extract_openalex_items(
+        [_oa("OA-1", "raw", institutions=[{
+            "id": "I1", "ror": None, "display_name": "OA institution", "country_code": "EG"
+        }])],
+        raw_file="data/raw/openalex/page.json",
+    )
+    cr = collect.extract_crossref_items(
+        [_cr("CR-1", "raw", affiliations=[{"id": "I1", "name": "CR affiliation"}])],
+        raw_file="data/raw/crossref/page.json",
+    )
+    cr["source_id"] = "CR-1"
+    cr_ref = json.loads(cr.loc[0, "raw_ref"])
+    cr_ref["source_id"] = "CR-1"
+    cr.loc[0, "raw_ref"] = json.dumps(cr_ref, sort_keys=True, separators=(",", ":"))
+    oa["doi"] = "10.1234/shared"
+    cr["doi"] = "10.1234/shared"
+    result = integration.integrate_works(oa, cr)
+    resolved = integration.resolve_institutions(
+        result,
+        pd.DataFrame({"university_id": ["U1"], "ror_id": ["https://ror.org/01"]}),
+        openalex_institution_to_ror={"I1": "https://ror.org/01"},
+    )
+    institutions = json.loads(resolved.works.loc[0, "institutions"])
+    oa_item = next(item for item in institutions if item["source"] == "openalex")
+    cr_item = next(item for item in institutions if item["source"] == "crossref")
+    assert oa_item["university_id"] == "U1"
+    assert "university_id" not in cr_item
+    assert len(resolved.unmatched[resolved.unmatched["source"] == "crossref"]) == 1
 
 
 def test_crosswalk_reader_rejects_duplicate_ids(tmp_path):
