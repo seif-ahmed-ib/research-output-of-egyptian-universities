@@ -1,2 +1,2 @@
 work_id,source,source_id,raw_ref,affiliation_locator,institution_id,institution_name,ror_id,country_code,reason
-wk_20c6ce1af93702b2,openalex,OA-2,"{""file"":""data/raw/openalex/synthetic_page.json"",""locator"":""/results/1"",""source_id"":""OA-2""}",/institutions/0,I-UNKNOWN,Unresolved Centre,,,unknown_country
+wk_20c6ce1af93702b2,openalex,OA-2,"{""file"":""data/raw/openalex/synthetic_page.json"",""locator"":""/results/1"",""source_id"":""OA-2""}",/authorships/0/affiliations/0,I-UNKNOWN,Unresolved Centre,,,unknown_country

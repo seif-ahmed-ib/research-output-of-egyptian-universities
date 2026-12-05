@@ -20,6 +20,7 @@ import pandas as pd
 
 from src.api import ApiPage
 from src.files import (
+    MANIFEST_COLUMNS,
     build_manifest_record,
     canonical_project_path,
     register_manifest_record,
@@ -27,6 +28,7 @@ from src.files import (
     sha256_file,
 )
 from src.raw_ref import canonical_raw_ref as canonical_occurrence_ref
+from src.raw_ref import strict_json_loads
 
 
 EXTRACT_COLUMNS = (
@@ -157,11 +159,15 @@ def extract_openalex_items(
     items: Sequence[Mapping[str, Any]],
     *,
     raw_file: str,
+    record_indexes: Sequence[int] | None = None,
 ) -> pd.DataFrame:
     """Extract OpenAlex occurrences from one saved list page."""
 
     rows: list[dict[str, Any]] = []
-    for index, record in enumerate(items):
+    indexes = list(range(len(items))) if record_indexes is None else list(record_indexes)
+    if len(indexes) != len(items) or any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in indexes):
+        raise ValueError("record_indexes must contain one nonnegative integer per item")
+    for index, record in zip(indexes, items):
         source_id = _scalar_text(record.get("id"))
         authorships = record.get("authorships")
         institutions = _openalex_institutions(authorships)
@@ -202,11 +208,15 @@ def extract_crossref_items(
     *,
     raw_file: str,
     lookup: bool = False,
+    record_indexes: Sequence[int] | None = None,
 ) -> pd.DataFrame:
     """Extract Crossref list occurrences or one singleton lookup."""
 
     rows: list[dict[str, Any]] = []
-    for index, record in enumerate(items):
+    indexes = list(range(len(items))) if record_indexes is None else list(record_indexes)
+    if len(indexes) != len(items) or any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in indexes):
+        raise ValueError("record_indexes must contain one nonnegative integer per item")
+    for index, record in zip(indexes, items):
         source_id = _scalar_text(record.get("DOI")) or _scalar_text(record.get("URL"))
         authors = record.get("author")
         raw_date = {
@@ -246,9 +256,9 @@ def _typed_extract_frame(rows: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
 
 def _read_json_bytes(path: Path) -> Any:
     try:
-        return json.loads(path.read_bytes())
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError(f"Invalid saved JSON page: {path}") from exc
+        return strict_json_loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise ValueError(f"Invalid saved JSON page: {path}") from None
 
 
 def extract_snapshot_file(
@@ -256,6 +266,7 @@ def extract_snapshot_file(
     *,
     source: str,
     project_root: str | Path,
+    selected_indexes: Sequence[int] | None = None,
 ) -> pd.DataFrame:
     """Re-extract a saved OpenAlex/Crossref response without network access."""
 
@@ -270,17 +281,31 @@ def extract_snapshot_file(
         items = payload.get("results")
         if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
             raise ValueError("OpenAlex snapshot requires results[]")
-        return extract_openalex_items(items, raw_file=relative)
+        indexes = list(range(len(items))) if selected_indexes is None else list(selected_indexes)
+        if any(index >= len(items) for index in indexes):
+            raise ValueError("OpenAlex selection index is outside the saved page")
+        return extract_openalex_items([items[index] for index in indexes], raw_file=relative, record_indexes=indexes)
     if source == "crossref":
         message = payload.get("message")
-        if isinstance(message, dict) and isinstance(message.get("items"), list):
+        if not isinstance(message, dict):
+            raise ValueError("Crossref snapshot requires message object")
+        if "items" in message:
+            if not isinstance(message.get("items"), list):
+                raise ValueError("Crossref list snapshot requires message.items[]")
             items = message["items"]
             if not all(isinstance(item, dict) for item in items):
                 raise ValueError("Crossref message.items must contain objects")
-            return extract_crossref_items(items, raw_file=relative)
-        if isinstance(message, dict):
-            return extract_crossref_items([message], raw_file=relative, lookup=True)
-        raise ValueError("Crossref snapshot requires message object")
+            indexes = list(range(len(items))) if selected_indexes is None else list(selected_indexes)
+            if any(index >= len(items) for index in indexes):
+                raise ValueError("Crossref selection index is outside the saved page")
+            return extract_crossref_items(
+                [items[index] for index in indexes], raw_file=relative, record_indexes=indexes
+            )
+        if selected_indexes not in (None, [], (), [0], (0,)):
+            raise ValueError("Crossref lookup selection must be empty or index 0")
+        if selected_indexes in ([], ()):
+            return _typed_extract_frame([])
+        return extract_crossref_items([message], raw_file=relative, lookup=True, record_indexes=[0])
     raise ValueError("source must be openalex or crossref")
 
 
@@ -289,8 +314,16 @@ def extract_snapshot_files(
     *,
     source: str,
     project_root: str | Path,
+    selections: Mapping[str, Sequence[int]] | None = None,
 ) -> pd.DataFrame:
-    frames = [extract_snapshot_file(path, source=source, project_root=project_root) for path in paths]
+    root = Path(project_root).resolve()
+    frames = []
+    for path in paths:
+        relative = canonical_project_path(path, root)
+        selected = None if selections is None else selections.get(relative, ())
+        frames.append(extract_snapshot_file(
+            path, source=source, project_root=root, selected_indexes=selected
+        ))
     if not frames:
         return _typed_extract_frame([])
     return _typed_extract_frame(pd.concat(frames, ignore_index=True).to_dict("records"))
@@ -307,28 +340,85 @@ def _existing_manifest_row(manifest_path: Path, file_name: str) -> dict[str, str
     return None
 
 
+def _preflight_snapshot_paths(
+    destination: str | Path,
+    *,
+    project_root: str | Path,
+    manifest_path: str | Path | None,
+    allowed_raw_root: str | Path | None,
+) -> tuple[Path, Path, Path | None, str, dict[str, str] | None]:
+    """Validate all destinations and existing evidence before any write."""
+
+    root = Path(project_root).resolve()
+    target = Path(destination)
+    target = (target if target.is_absolute() else root / target).resolve()
+    raw_root = Path(allowed_raw_root) if allowed_raw_root is not None else root / "data" / "raw"
+    raw_root = (raw_root if raw_root.is_absolute() else root / raw_root).resolve()
+    try:
+        raw_root.relative_to(root)
+    except ValueError:
+        raise ValueError("Allowed raw root must be inside the project/run root") from None
+    file_name = canonical_project_path(target, root, raw_root)
+    if target == raw_root or target.name in {"", ".", ".."}:
+        raise ValueError("Snapshot destination must be a file below the allowed raw root")
+    if target.is_symlink() or any(parent.is_symlink() for parent in target.parents if parent != root.parent):
+        raise ValueError("Snapshot destination cannot traverse a symlink")
+    if not target.parent.is_dir():
+        raise FileNotFoundError(target.parent)
+
+    manifest: Path | None = None
+    previous: dict[str, str] | None = None
+    if manifest_path is not None:
+        manifest = Path(manifest_path)
+        manifest = (manifest if manifest.is_absolute() else root / manifest).resolve()
+        canonical_project_path(manifest, root, raw_root)
+        if manifest == target or manifest.is_symlink() or not manifest.parent.is_dir():
+            raise ValueError("Manifest destination is invalid or conflicts with the snapshot")
+        if manifest.is_file():
+            with manifest.open("r", encoding="utf-8-sig", newline="") as stream:
+                reader = csv.DictReader(stream)
+                if reader.fieldnames != list(MANIFEST_COLUMNS):
+                    raise ValueError("Existing MANIFEST header is invalid")
+                seen: set[str] = set()
+                for row in reader:
+                    if None in row or set(row) != set(MANIFEST_COLUMNS) or any(value is None for value in row.values()):
+                        raise ValueError("Existing MANIFEST row is malformed")
+                    existing_file = canonical_project_path(row["file"], root, raw_root)
+                    if existing_file != row["file"] or existing_file in seen:
+                        raise ValueError("Existing MANIFEST path is noncanonical or duplicated")
+                    seen.add(existing_file)
+                    raw_path = root / existing_file
+                    if raw_path.is_symlink() or not raw_path.is_file() or sha256_file(raw_path) != row["sha256"].lower():
+                        raise ValueError("Existing MANIFEST raw file/hash integrity mismatch")
+                    if existing_file == file_name:
+                        previous = dict(row)
+    return root, target, manifest, file_name, previous
+
+
 def save_page_snapshot(
     page: ApiPage,
     destination: str | Path,
     *,
     project_root: str | Path,
     manifest_path: str | Path | None = None,
+    allowed_raw_root: str | Path | None = None,
     notes: str = "",
 ) -> SnapshotEvidence:
     """Save exact page bytes and optionally register a pilot/official manifest."""
 
-    target = Path(destination)
-    root = Path(project_root).resolve()
+    root, target, manifest, file_name, previous = _preflight_snapshot_paths(
+        destination,
+        project_root=project_root,
+        manifest_path=manifest_path,
+        allowed_raw_root=allowed_raw_root,
+    )
+    if target.exists() and previous is None and manifest is not None:
+        raise ValueError("Cached snapshot cannot be reused without its manifest evidence")
     result = save_raw_snapshot_bytes(page.response.content, target)
-    file_name = canonical_project_path(target, root, "data/raw")
     retrieved = result["retrieved_at_utc"] or page.response.metadata.retrieved_at_utc
     registered = False
 
-    if manifest_path is not None:
-        manifest = Path(manifest_path)
-        previous = _existing_manifest_row(manifest, file_name)
-        if not result["created"] and previous is None:
-            raise ValueError("Cached snapshot cannot be reused without its manifest evidence")
+    if manifest is not None:
         if previous is not None:
             retrieved = previous["retrieved_at_utc"]
         record = build_manifest_record(

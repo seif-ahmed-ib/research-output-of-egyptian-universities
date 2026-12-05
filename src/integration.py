@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import csv
 from dataclasses import dataclass
 import hashlib
 import json
+from numbers import Integral
 from pathlib import Path
+import re
 from typing import Any, Mapping, Sequence
 
 import pandas as pd
 
 from src.collect import EXTRACT_COLUMNS
+from src.output_guard import OutputGuardError, SyntheticPaths, write_demo_outputs
 from src.raw_ref import occurrence_key, strict_json_loads
 
 
@@ -64,6 +68,10 @@ DEFAULT_FIELD_PRIORITY: dict[str, tuple[str, ...]] = {
     "topics": ("openalex", "crossref"),
     "publisher": ("crossref", "openalex"),
 }
+
+DOI_PATTERN = re.compile(r"^10\.\d{4,9}/\S+$")
+ARRAY_JSON_FIELDS = ("authorships", "institutions", "countries", "topics")
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 @dataclass(frozen=True)
@@ -127,31 +135,66 @@ def _raw_ref_objects(value: Any, source_id: str) -> list[dict[str, Any]]:
     return output
 
 
+def _canonical_doi(value: Any, label: str) -> str | None:
+    if _missing(value):
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{label} DOI must be a string or missing")
+    doi = value.strip()
+    if doi != value or doi.lower() != doi or not DOI_PATTERN.fullmatch(doi):
+        raise ValueError(f"{label} DOI must be normalized canonical DOI text")
+    return doi
+
+
+def _validate_nested_cells(row: Any, source: str) -> None:
+    for field in ARRAY_JSON_FIELDS:
+        value = _json_value(getattr(row, field), f"{source}.{field}")
+        if value is not None and not isinstance(value, list):
+            raise ValueError(f"{source}.{field} must be a JSON array or missing")
+    abstract = _json_value(row.abstract_inverted_index, f"{source}.abstract_inverted_index")
+    if abstract is not None and not isinstance(abstract, dict):
+        raise ValueError(f"{source}.abstract_inverted_index must be a JSON object or missing")
+    raw_date = _json_value(row.raw_date, f"{source}.raw_date")
+    if raw_date is None and not _missing(row.raw_date):
+        raise ValueError(f"{source}.raw_date JSON null is not a missing-value encoding")
+
+
+def _validate_citation(value: Any, source: str) -> int | None:
+    if _missing(value):
+        return None
+    if isinstance(value, bool) or not isinstance(value, Integral) or int(value) < 0:
+        raise ValueError(f"{source} citation_count must be a nonnegative integer or missing")
+    return int(value)
+
+
 def validate_cleaned_source(frame: pd.DataFrame, source: str) -> pd.DataFrame:
     """Validate M4's cleaned handoff without silently cleaning it again."""
 
-    missing_columns = set(EXTRACT_COLUMNS) - set(frame.columns)
-    if missing_columns:
-        raise ValueError(f"{source} cleaned input missing columns: {sorted(missing_columns)}")
-    checked = frame.loc[:, EXTRACT_COLUMNS].copy()
+    if list(frame.columns) != list(EXTRACT_COLUMNS):
+        raise ValueError(f"{source} cleaned input must have the exact ordered 14-column schema")
+    checked = frame.copy(deep=True)
     if checked.empty:
-        raise ValueError(f"{source} cleaned input cannot be empty")
-    labels = checked["source"].map(_string_or_none)
-    if set(labels) != {source}:
+        checked["citation_count"] = pd.array([], dtype="Int64")
+        return checked
+    if any(not isinstance(value, str) or value != source for value in checked["source"]):
         raise ValueError(f"{source} cleaned input has an invalid source label")
-    ids = checked["source_id"].map(_string_or_none)
-    if ids.isna().any() or ids.duplicated().any():
+    ids = checked["source_id"]
+    if any(not isinstance(value, str) or not value.strip() or value != value.strip() for value in ids) or ids.duplicated().any():
         raise ValueError(f"{source} source_id must be nonmissing and unique")
-    checked["source_id"] = ids.astype("string")
+    checked["source_id"] = pd.array(ids, dtype="string")
 
-    dois = checked["doi"].map(_string_or_none)
-    non_null_doi = dois.dropna()
+    dois = checked["doi"].map(lambda value: _canonical_doi(value, source))
+    non_null_doi = dois[dois.notna()]
     if non_null_doi.duplicated().any():
         raise ValueError(f"{source} non-null DOI must be unique after cleaning")
     checked["doi"] = pd.array(dois, dtype="string")
+    checked["citation_count"] = pd.array(
+        [_validate_citation(value, source) for value in checked["citation_count"]], dtype="Int64"
+    )
 
     occurrence_owner: dict[str, str] = {}
     for row in checked.itertuples(index=False):
+        _validate_nested_cells(row, source)
         for ref in _raw_ref_objects(row.raw_ref, str(row.source_id)):
             key = occurrence_key(ref, source_id=str(row.source_id))
             previous = occurrence_owner.get(key)
@@ -195,13 +238,26 @@ def _tagged_json_items(row: dict[str, Any] | None, field: str) -> list[Any]:
     value = _json_value(row[field], field)
     if value is None:
         return []
-    values = value if isinstance(value, list) else [value]
+    if not isinstance(value, list):
+        raise ValueError(f"{field} must be a JSON array")
+    values = value
+    refs = _raw_ref_objects(row["raw_ref"], str(row["source_id"]))
+    contributor_ref = refs[0]
     output: list[Any] = []
-    for item in values:
+    for position, item in enumerate(values):
         if isinstance(item, dict):
             tagged = dict(item)
             tagged.setdefault("source", str(row["source"]))
             tagged.setdefault("source_id", str(row["source_id"]))
+            tagged.setdefault("contributor_raw_ref", contributor_ref)
+            if field == "institutions":
+                author_index = tagged.get("author_index")
+                local_index = tagged.get("institution_index", tagged.get("affiliation_index", position))
+                tagged.setdefault(
+                    "affiliation_locator",
+                    f"/authorships/{author_index}/affiliations/{local_index}"
+                    if isinstance(author_index, int) else f"/institutions/{position}",
+                )
             output.append(tagged)
         else:
             output.append({"source": str(row["source"]), "source_id": str(row["source_id"]), "value": item})
@@ -303,6 +359,15 @@ def integrate_works(
 
     oa = validate_cleaned_source(openalex, "openalex")
     cr = validate_cleaned_source(crossref, "crossref")
+    physical_owners: dict[str, tuple[str, str]] = {}
+    for frame in (oa, cr):
+        for row in frame.itertuples(index=False):
+            for ref in _raw_ref_objects(row.raw_ref, str(row.source_id)):
+                identity = occurrence_key(ref, source_id=str(row.source_id))
+                owner = (str(row.source), str(row.source_id))
+                if identity in physical_owners and physical_owners[identity] != owner:
+                    raise ValueError("One physical raw occurrence is assigned across sources or source IDs")
+                physical_owners[identity] = owner
     priority = {**DEFAULT_FIELD_PRIORITY, **dict(field_priority or {})}
     for field, order in priority.items():
         if field not in SCALAR_FIELDS or not order or set(order) - {"openalex", "crossref"}:
@@ -383,120 +448,180 @@ def apply_duplicate_lineage(
     result: IntegrationResult,
     lineage: pd.DataFrame,
 ) -> IntegrationResult:
-    """Attach M4 duplicate occurrences/source IDs to their accepted survivor.
-
-    Accepts the common columns in M4's row-change log or duplicate-affiliation
-    handoff.  Rows without ``survivor_source_id`` are not contributing
-    duplicates and are ignored.  Optional ``institutions`` and ``authorships``
-    evidence is appended to the integrated work with source provenance.
-    """
+    """Resolve contributing duplicate occurrences through an order-independent graph."""
 
     required = {"source", "source_id", "raw_ref", "survivor_source_id"}
     if not required <= set(lineage.columns):
         raise ValueError(f"duplicate lineage missing columns: {sorted(required - set(lineage.columns))}")
     works = result.works.copy(deep=True)
     mapping = result.mapping.copy(deep=True)
-    mapping_index = {
-        (str(row.source), str(row.source_id)): index
-        for index, row in mapping.iterrows()
-    }
+    mapping_index = {(str(row.source), str(row.source_id)): index for index, row in mapping.iterrows()}
+    original_keys = set(mapping_index)
     work_index = {str(work_id): index for index, work_id in works["work_id"].items()}
-    added_mappings = 0
-    added_occurrences = 0
 
+    edges: dict[tuple[str, str], tuple[str, str]] = {}
+    refs_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    rows_by_key: dict[tuple[str, str], list[Any]] = {}
+    survivor_occurrences: list[tuple[tuple[str, str], str]] = []
+    physical_owner: dict[str, tuple[str, str]] = {}
+    for mapped in mapping.itertuples(index=False):
+        key = (str(mapped.source), str(mapped.source_id))
+        for ref in _raw_ref_objects(mapped.raw_ref, key[1]):
+            identity = occurrence_key(ref, source_id=key[1])
+            if identity in physical_owner and physical_owner[identity] != key:
+                raise ValueError("One physical occurrence is assigned to multiple logical mapping keys")
+            physical_owner[identity] = key
+
+    ignored_rejects = 0
     for row in lineage.itertuples(index=False):
         source = _string_or_none(getattr(row, "source", None))
         source_id = _string_or_none(getattr(row, "source_id", None))
         survivor_id = _string_or_none(getattr(row, "survivor_source_id", None))
-        if source not in {"openalex", "crossref"} or not source_id or not survivor_id:
+        if not survivor_id:
+            ignored_rejects += 1
             continue
+        if source not in {"openalex", "crossref"} or not source_id:
+            raise ValueError("Contributing duplicate lineage requires valid source and source_id")
+        key = (source, source_id)
         survivor_key = (source, survivor_id)
-        if survivor_key not in mapping_index:
-            raise ValueError(f"Duplicate survivor is not present in cleaned mapping: {survivor_key}")
-        survivor_mapping = mapping.loc[mapping_index[survivor_key]]
-        work_id = str(survivor_mapping["work_id"])
+        previous_edge = edges.get(key)
+        if previous_edge is not None and previous_edge != survivor_key:
+            raise ValueError("Contradictory duplicate survivor edges")
+        edges[key] = survivor_key
         refs = _raw_ref_objects(getattr(row, "raw_ref"), source_id)
-        target_key = (source, source_id)
+        known = {occurrence_key(ref, source_id=source_id) for ref in refs_by_key.get(key, [])}
+        for ref in refs:
+            identity = occurrence_key(ref, source_id=source_id)
+            owner = physical_owner.get(identity)
+            if owner is not None and owner != key:
+                raise ValueError("One physical occurrence appears under multiple source IDs")
+            physical_owner[identity] = key
+            if identity not in known:
+                refs_by_key.setdefault(key, []).append(ref)
+                known.add(identity)
+        rows_by_key.setdefault(key, []).append(row)
+        survivor_ref = getattr(row, "survivor_raw_ref", None)
+        if not _missing(survivor_ref):
+            for ref in _raw_ref_objects(survivor_ref, survivor_id):
+                survivor_occurrences.append((survivor_key, occurrence_key(ref, source_id=survivor_id)))
 
-        if target_key in mapping_index:
-            target_index = mapping_index[target_key]
+    for survivor_key, identity in survivor_occurrences:
+        if physical_owner.get(identity) != survivor_key:
+            raise ValueError("survivor_raw_ref does not identify the declared survivor occurrence")
+
+    terminals: dict[tuple[str, str], tuple[str, str]] = {}
+
+    def terminal(key: tuple[str, str], trail: tuple[tuple[str, str], ...] = ()) -> tuple[str, str]:
+        if key in terminals:
+            return terminals[key]
+        if key in trail:
+            raise ValueError("Cycle detected in duplicate lineage graph")
+        if key in original_keys:
+            terminals[key] = key
+            return key
+        next_key = edges.get(key)
+        if next_key is None:
+            raise ValueError(f"Dangling duplicate survivor reference: {key}")
+        if next_key == key:
+            raise ValueError("Self-loop duplicate lineage must point to an accepted mapping key")
+        resolved = terminal(next_key, (*trail, key))
+        terminals[key] = resolved
+        return resolved
+
+    for key in edges:
+        terminal(key)
+
+    added_mappings = 0
+    added_occurrences = 0
+    payload_seen: set[tuple[str, str, str, str]] = set()
+    for key in sorted(refs_by_key):
+        terminal_key = terminals[key]
+        terminal_index = mapping_index[terminal_key]
+        work_id = str(mapping.at[terminal_index, "work_id"])
+        refs = refs_by_key[key]
+        if key in mapping_index:
+            target_index = mapping_index[key]
             if str(mapping.at[target_index, "work_id"]) != work_id:
                 raise ValueError("Duplicate source ID would map to conflicting works")
-            existing_refs = _json_value(mapping.at[target_index, "raw_ref"], "mapping.raw_ref", nullable=False)
-            existing_refs = existing_refs if isinstance(existing_refs, list) else [existing_refs]
-            identities = {occurrence_key(ref, source_id=source_id) for ref in existing_refs}
-            for ref in refs:
-                identity = occurrence_key(ref, source_id=source_id)
-                if identity not in identities:
-                    existing_refs.append(ref)
-                    identities.add(identity)
-                    added_occurrences += 1
-            mapping.at[target_index, "raw_ref"] = _json_dump(existing_refs)
+            existing = _json_value(mapping.at[target_index, "raw_ref"], "mapping.raw_ref", nullable=False)
+            existing_refs = existing if isinstance(existing, list) else [existing]
         else:
-            mapping.loc[len(mapping)] = {
-                "source": source,
-                "source_id": source_id,
-                "work_id": work_id,
-                "raw_ref": _json_dump(refs),
+            target_index = len(mapping)
+            mapping.loc[target_index] = {
+                "source": key[0], "source_id": key[1], "work_id": work_id, "raw_ref": "[]"
             }
-            mapping_index[target_key] = len(mapping) - 1
+            mapping_index[key] = target_index
+            existing_refs = []
             added_mappings += 1
-            added_occurrences += len(refs)
+        identities = {occurrence_key(ref, source_id=key[1]) for ref in existing_refs}
+        for ref in refs:
+            identity = occurrence_key(ref, source_id=key[1])
+            if identity not in identities:
+                existing_refs.append(ref)
+                identities.add(identity)
+                added_occurrences += 1
+        mapping.at[target_index, "raw_ref"] = _json_dump(existing_refs)
 
         target_work_index = work_index[work_id]
         source_refs = _json_value(works.at[target_work_index, "source_refs"], "source_refs", nullable=False)
-        identities = {
-            occurrence_key(ref, source_id=_string_or_none(ref.get("source_id")) or source_id)
-            for ref in source_refs
+        source_ref_ids = {
+            occurrence_key(ref, source_id=_string_or_none(ref.get("source_id"))) for ref in source_refs
         }
         for ref in refs:
-            identity = occurrence_key(ref, source_id=source_id)
-            if identity not in identities:
+            identity = occurrence_key(ref, source_id=key[1])
+            if identity not in source_ref_ids:
                 source_refs.append(ref)
-                identities.add(identity)
+                source_ref_ids.add(identity)
         works.at[target_work_index, "source_refs"] = _json_dump(source_refs)
 
-        for field in ("institutions", "authorships"):
-            if field not in lineage.columns:
-                continue
-            value = getattr(row, field, None)
-            if _missing(value):
-                continue
-            extra = _json_value(value, f"duplicate {field}")
-            extra_values = extra if isinstance(extra, list) else [extra]
-            current = _json_value(works.at[target_work_index, field], field, nullable=False)
-            for item in extra_values:
-                if isinstance(item, dict):
-                    tagged = dict(item)
-                    tagged.setdefault("source", source)
-                    tagged.setdefault("source_id", source_id)
+        for edge_row in rows_by_key[key]:
+            for field in ("institutions", "authorships"):
+                if field not in lineage.columns:
+                    continue
+                value = getattr(edge_row, field, None)
+                if _missing(value):
+                    continue
+                extra_values = _json_value(value, f"duplicate {field}")
+                if not isinstance(extra_values, list):
+                    raise ValueError(f"duplicate {field} payload must be a JSON array")
+                if extra_values and len(refs) != 1:
+                    raise ValueError("Duplicate payload requires exactly one contributor raw_ref")
+                current = _json_value(works.at[target_work_index, field], field, nullable=False)
+                for position, item in enumerate(extra_values):
+                    original = item if isinstance(item, dict) else {"value": item}
+                    tagged = dict(original)
+                    coordinate = str(tagged.get("affiliation_locator") or tagged.get("institution_index") or tagged.get("affiliation_index") or position)
+                    identity = occurrence_key(refs[0], source_id=key[1])
+                    evidence_key = (identity, field, coordinate, _json_dump(original))
+                    if evidence_key in payload_seen:
+                        continue
+                    payload_seen.add(evidence_key)
+                    tagged["source"] = key[0]
+                    tagged["source_id"] = key[1]
+                    tagged["contributor_raw_ref"] = refs[0]
+                    if field == "institutions":
+                        tagged["affiliation_locator"] = coordinate
                     current.append(tagged)
-                else:
-                    current.append({"source": source, "source_id": source_id, "value": item})
-            works.at[target_work_index, field] = _json_dump(current)
+                works.at[target_work_index, field] = _json_dump(current)
 
     if mapping.duplicated(["source", "source_id"]).any():
         raise ValueError("Duplicate lineage broke mapping primary-key uniqueness")
-    occurrence_owner: dict[str, str] = {}
-    for row in mapping.itertuples(index=False):
-        for ref in _raw_ref_objects(row.raw_ref, str(row.source_id)):
-            identity = occurrence_key(ref, source_id=str(row.source_id))
-            previous = occurrence_owner.get(identity)
-            if previous is not None and previous != str(row.work_id):
+    occurrence_work: dict[str, str] = {}
+    for mapped in mapping.itertuples(index=False):
+        for ref in _raw_ref_objects(mapped.raw_ref, str(mapped.source_id)):
+            identity = occurrence_key(ref, source_id=str(mapped.source_id))
+            previous = occurrence_work.get(identity)
+            if previous is not None and previous != str(mapped.work_id):
                 raise ValueError("One duplicate occurrence maps to conflicting works")
-            occurrence_owner[identity] = str(row.work_id)
+            occurrence_work[identity] = str(mapped.work_id)
     stats = {
         **result.stats,
         "mapping_rows": len(mapping),
         "duplicate_lineage_mappings_added": added_mappings,
         "duplicate_lineage_occurrences_added": added_occurrences,
+        "duplicate_lineage_true_rejects_ignored": ignored_rejects,
     }
-    return IntegrationResult(
-        works=works,
-        mapping=mapping.astype("string"),
-        unmatched=result.unmatched.copy(),
-        stats=stats,
-    )
+    return IntegrationResult(works=works, mapping=mapping.astype("string"), unmatched=result.unmatched.copy(), stats=stats)
 
 
 def resolve_institutions(
@@ -514,7 +639,11 @@ def resolve_institutions(
     if universities.isna().any().any() or universities["university_id"].duplicated().any() or universities["ror_id"].duplicated().any():
         raise ValueError("University lookup keys must be nonmissing and unique")
     ror_to_university = dict(zip(universities["ror_id"].astype(str), universities["university_id"].astype(str)))
-    oa_map = {str(key): str(value) for key, value in dict(openalex_institution_to_ror or {}).items()}
+    oa_map: dict[str, str] = {}
+    for key, value in dict(openalex_institution_to_ror or {}).items():
+        if not isinstance(key, str) or not key.strip() or not isinstance(value, str) or not value.strip():
+            raise ValueError("OpenAlex/ROR crosswalk keys and values must be nonblank strings")
+        oa_map[key.strip()] = value.strip()
 
     ref_lookup: dict[tuple[str, str], str] = {}
     for row in result.mapping.itertuples(index=False):
@@ -524,6 +653,7 @@ def resolve_institutions(
 
     works = result.works.copy(deep=True)
     unmatched_rows: list[dict[str, Any]] = []
+    unmatched_identity: dict[tuple[str, str, str, str], str] = {}
     known_foreign = 0
     resolved = 0
     for row_index, row in works.iterrows():
@@ -539,29 +669,53 @@ def resolve_institutions(
             source = _string_or_none(item.get("source")) or "unknown"
             source_id = _string_or_none(item.get("source_id")) or ""
             institution_id = _string_or_none(item.get("institution_id") or item.get("id"))
-            ror_id = _string_or_none(item.get("ror_id") or item.get("ror"))
-            if ror_id is None and institution_id in oa_map:
-                ror_id = oa_map[institution_id]
+            direct_ror = _string_or_none(item.get("ror_id") or item.get("ror"))
+            mapped_ror = oa_map.get(institution_id) if institution_id else None
+            conflict = direct_ror is not None and mapped_ror is not None and direct_ror != mapped_ror
+            ror_id = None if conflict else (direct_ror or mapped_ror)
+            if mapped_ror is not None:
+                item["crosswalk_ror_id"] = mapped_ror
+            if ror_id is not None:
                 item["ror_id"] = ror_id
             country = _string_or_none(item.get("country_code"))
             country = country.upper() if country else None
             university_id = ror_to_university.get(ror_id) if ror_id else None
-            if university_id:
+            if conflict:
+                reason = "conflicting_ror_evidence"
+            elif university_id:
                 item["university_id"] = university_id
                 resolved += 1
+                reason = None
             elif country and country != "EG":
                 known_foreign += 1
+                reason = None
             else:
                 if ror_id:
                     reason = "unmapped_id" if country == "EG" else "unknown_country"
                 else:
                     reason = "missing_id" if country == "EG" else "unknown_country"
+            if reason is not None:
+                contributor_ref = item.get("contributor_raw_ref")
+                locator = _string_or_none(item.get("affiliation_locator"))
+                if not isinstance(contributor_ref, dict) or not locator:
+                    raise ValueError("Affiliation evidence lacks original contributor raw_ref/locator provenance")
+                occurrence_key(contributor_ref, source_id=source_id or None)
+                raw_ref = _json_dump(contributor_ref)
+                identity_key = (str(row["work_id"]), source, raw_ref, locator)
+                evidence = _json_dump(item)
+                previous = unmatched_identity.get(identity_key)
+                if previous is not None:
+                    if previous != evidence:
+                        raise ValueError("Conflicting affiliation evidence for one original coordinate")
+                    updated.append(item)
+                    continue
+                unmatched_identity[identity_key] = evidence
                 unmatched_rows.append({
                     "work_id": str(row["work_id"]),
                     "source": source,
                     "source_id": source_id or None,
-                    "raw_ref": ref_lookup.get((source, source_id)),
-                    "affiliation_locator": f"/institutions/{position}",
+                    "raw_ref": raw_ref,
+                    "affiliation_locator": locator,
                     "institution_id": institution_id,
                     "institution_name": _string_or_none(item.get("name") or item.get("display_name")),
                     "ror_id": ror_id,
@@ -599,6 +753,9 @@ def build_integration_report(
     oa_rows = int(s["openalex_cleaned_rows"])
     cr_rows = int(s["crossref_cleaned_rows"])
     both = int(s["both"])
+    oa_rate = f"{both / oa_rows:.2%}" if oa_rows else "N/A"
+    cr_rate = f"{both / cr_rows:.2%}" if cr_rows else "N/A"
+    expected = oa_rows + cr_rows - both
     lines = [
         "# Member 2 Integration Report",
         "",
@@ -618,9 +775,11 @@ def build_integration_report(
         f"| Crossref only | {int(s['crossref_only'])} |",
         f"| Integrated works | {int(s['integrated_works'])} |",
         f"| Source mapping rows | {int(s['mapping_rows'])} |",
+        f"| Expected works (left + right - both) | {expected} |",
+        f"| Cardinality inflation | {int(s['integrated_works']) - expected} |",
         "",
-        f"Observed DOI match rate (OpenAlex denominator): {both}/{oa_rows} = {both / oa_rows:.2%}.",
-        f"Observed DOI match rate (Crossref denominator): {both}/{cr_rows} = {both / cr_rows:.2%}.",
+        f"Observed DOI match rate (OpenAlex denominator): {both}/{oa_rows} = {oa_rate}.",
+        f"Observed DOI match rate (Crossref denominator): {both}/{cr_rows} = {cr_rate}.",
         "These rates describe only the observed collection strategy; they are not global coverage claims.",
         "",
         "## Institution resolution",
@@ -628,6 +787,8 @@ def build_integration_report(
         f"- Resolved Egyptian affiliation occurrences: {int(s.get('resolved_egyptian_affiliations', 0))}",
         f"- Unmatched Egyptian/unknown-country occurrences: {int(s.get('unmatched_affiliations', len(result.unmatched)))}",
         f"- Known foreign affiliation occurrences retained: {int(s.get('known_foreign_affiliations', 0))}",
+        f"- Duplicate contributor mappings added: {int(s.get('duplicate_lineage_mappings_added', 0))}",
+        f"- True rejects ignored (not mapped): {int(s.get('duplicate_lineage_true_rejects_ignored', 0))}",
         "",
         "## Field priority",
         "",
@@ -653,31 +814,116 @@ def write_integration_outputs(
     *,
     dataset_mode: str,
     limitations: Sequence[str] = (),
+    project_root: str | Path = PROJECT_ROOT,
+    config_path: str | Path = "config.yaml",
+    approved_official_write: bool = False,
 ) -> dict[str, Path]:
-    """Write one isolated integration bundle; synthetic/pilot must live in demo/."""
+    """Write an integration bundle only after every destination passes preflight."""
 
     root = Path(output_root).resolve()
-    if dataset_mode != "real" and "demo" not in {part.lower() for part in root.parts}:
-        raise ValueError("Synthetic and pilot outputs must be isolated under demo/")
+    if dataset_mode not in {"synthetic", "pilot", "real"}:
+        raise ValueError("dataset_mode must be real, synthetic, or pilot")
     paths = {
         "works": root / "data" / "interim" / "integrated_works.csv",
         "mapping": root / "data" / "interim" / "source_work_mapping.csv",
         "unmatched": root / "data" / "interim" / "unmatched_universities.csv",
         "report": root / "reports" / "integration_report.md",
     }
+    report = build_integration_report(result, dataset_mode=dataset_mode, limitations=limitations)
+    if dataset_mode != "real":
+        guard = SyntheticPaths.from_config(Path(project_root), Path(config_path), root)
+        approved = guard.preflight(paths)
+        write_demo_outputs(approved, {
+            "works": result.works.loc[:, INTEGRATED_COLUMNS],
+            "mapping": result.mapping.loc[:, MAPPING_COLUMNS],
+            "unmatched": result.unmatched.loc[:, UNMATCHED_COLUMNS],
+            "report": report,
+        })
+        return approved
+    if not approved_official_write:
+        raise OutputGuardError("Real/official integration output requires explicit M6 approval")
+    project = Path(project_root).resolve()
+    if root != project:
+        raise OutputGuardError("Approved official output root must be the project root")
     _write_csv(result.works.loc[:, INTEGRATED_COLUMNS], paths["works"])
     _write_csv(result.mapping.loc[:, MAPPING_COLUMNS], paths["mapping"])
     _write_csv(result.unmatched.loc[:, UNMATCHED_COLUMNS], paths["unmatched"])
     paths["report"].parent.mkdir(parents=True, exist_ok=True)
-    paths["report"].write_text(
-        build_integration_report(result, dataset_mode=dataset_mode, limitations=limitations),
-        encoding="utf-8",
-    )
+    paths["report"].write_text(report, encoding="utf-8")
     return paths
 
 
+def _read_csv_records(path: str | Path, *, expected_header: Sequence[str] | None = None) -> tuple[list[str], list[list[str]]]:
+    csv_path = Path(path)
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as stream:
+        reader = csv.reader(stream, strict=True)
+        try:
+            header = next(reader)
+        except StopIteration:
+            raise ValueError("CSV is empty and has no header") from None
+        if not header or any(not name for name in header) or len(set(header)) != len(header):
+            raise ValueError("CSV header contains empty or duplicate column names")
+        if expected_header is not None and header != list(expected_header):
+            raise ValueError("CSV must use the exact ordered 14-column cleaned-work schema")
+        rows: list[list[str]] = []
+        for record_number, row in enumerate(reader, start=2):
+            if len(row) != len(header):
+                raise ValueError(f"CSV record {record_number} has {len(row)} fields; expected {len(header)}")
+            rows.append(row)
+    return header, rows
+
+
+def read_handoff_csv(path: str | Path) -> pd.DataFrame:
+    header, rows = _read_csv_records(path)
+    frame = pd.DataFrame(rows, columns=header, dtype="string")
+    return frame.replace("", pd.NA)
+
+
 def read_cleaned_csv(path: str | Path) -> pd.DataFrame:
-    return pd.read_csv(path, dtype="string", keep_default_na=False, encoding="utf-8-sig").replace("", pd.NA)
+    header, rows = _read_csv_records(path, expected_header=EXTRACT_COLUMNS)
+    records: list[dict[str, Any]] = []
+    for row_number, values in enumerate(rows, start=2):
+        record: dict[str, Any] = {}
+        for name, value in zip(header, values):
+            if name == "citation_count":
+                if value == "":
+                    record[name] = None
+                elif not re.fullmatch(r"(?:0|[1-9][0-9]*)", value):
+                    raise ValueError(f"CSV record {row_number} citation_count is not a nonnegative integer")
+                else:
+                    record[name] = int(value)
+            else:
+                record[name] = None if value == "" else value
+        records.append(record)
+    frame = pd.DataFrame(records, columns=EXTRACT_COLUMNS)
+    for column in EXTRACT_COLUMNS:
+        if column != "citation_count":
+            frame[column] = pd.array(frame[column], dtype="string")
+    frame["citation_count"] = pd.array(frame["citation_count"], dtype="Int64")
+    return frame
+
+
+def read_openalex_ror_crosswalk(path: str | Path) -> dict[str, str]:
+    frame = read_handoff_csv(path)
+    required = {"openalex_institution_id", "ror_id"}
+    if not required <= set(frame.columns):
+        raise ValueError("Crosswalk requires openalex_institution_id and ror_id")
+    if frame["openalex_institution_id"].dropna().duplicated().any():
+        raise ValueError("Crosswalk OpenAlex institution IDs must be unique")
+    matched = frame if "status" not in frame.columns else frame[frame["status"].fillna("matched") == "matched"]
+    if matched["ror_id"].dropna().duplicated().any():
+        raise ValueError("Matched crosswalk ROR IDs must be unique")
+    output: dict[str, str] = {}
+    for row in frame.itertuples(index=False):
+        status = _string_or_none(getattr(row, "status", None))
+        institution_id = _string_or_none(row.openalex_institution_id)
+        ror_id = _string_or_none(row.ror_id)
+        if status not in (None, "matched"):
+            continue
+        if not institution_id or not ror_id:
+            raise ValueError("Matched crosswalk rows require both IDs")
+        output[institution_id] = ror_id
+    return output
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -686,18 +932,34 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--crossref", type=Path, required=True)
     parser.add_argument("--universities", type=Path, required=True)
     parser.add_argument("--duplicate-lineage", type=Path)
+    parser.add_argument("--openalex-ror-crosswalk", type=Path)
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--dataset-mode", choices=("synthetic", "pilot", "real"), required=True)
+    parser.add_argument("--project-root", type=Path, default=PROJECT_ROOT)
+    parser.add_argument("--config", type=Path, default=Path("config.yaml"))
+    parser.add_argument("--approved-official-write", action="store_true")
     args = parser.parse_args(argv)
 
-    lineage = read_cleaned_csv(args.duplicate_lineage) if args.duplicate_lineage else None
+    lineage = read_handoff_csv(args.duplicate_lineage) if args.duplicate_lineage else None
     result = integrate_works(
         read_cleaned_csv(args.openalex),
         read_cleaned_csv(args.crossref),
         duplicate_lineage=lineage,
     )
-    result = resolve_institutions(result, read_cleaned_csv(args.universities))
-    outputs = write_integration_outputs(result, args.output_root, dataset_mode=args.dataset_mode)
+    crosswalk = read_openalex_ror_crosswalk(args.openalex_ror_crosswalk) if args.openalex_ror_crosswalk else None
+    result = resolve_institutions(
+        result,
+        read_handoff_csv(args.universities),
+        openalex_institution_to_ror=crosswalk,
+    )
+    outputs = write_integration_outputs(
+        result,
+        args.output_root,
+        dataset_mode=args.dataset_mode,
+        project_root=args.project_root,
+        config_path=args.config,
+        approved_official_write=args.approved_official_write,
+    )
     print(f"Integrated {len(result.works)} works; report: {outputs['report']}")
     return 0
 

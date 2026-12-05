@@ -16,6 +16,8 @@
 | Crossref only | 2 |
 | Integrated works | 5 |
 | Source mapping rows | 6 |
+| Expected works (left + right - both) | 5 |
+| Cardinality inflation | 0 |
 
 Observed DOI match rate (OpenAlex denominator): 1/3 = 33.33%.
 Observed DOI match rate (Crossref denominator): 1/3 = 33.33%.
@@ -26,6 +28,8 @@ These rates describe only the observed collection strategy; they are not global 
 - Resolved Egyptian affiliation occurrences: 2
 - Unmatched Egyptian/unknown-country occurrences: 1
 - Known foreign affiliation occurrences retained: 0
+- Duplicate contributor mappings added: 0
+- True rejects ignored (not mapped): 0
 
 ## Field priority
 

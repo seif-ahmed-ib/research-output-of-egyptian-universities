@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 import json
+import traceback
 
 import pytest
 import requests
@@ -115,6 +116,23 @@ def test_transport_errors_are_bounded():
         )
 
 
+def test_transport_exception_chain_cannot_leak_credentials():
+    secret_email = "private-contact@example.test"
+    secret_key = "dummy-secret-api-key"
+    error = requests.ConnectionError(f"failed mailto={secret_email} api_key={secret_key}")
+    try:
+        api.request_json(
+            FakeSession(error),
+            f"https://api.test/works?mailto={secret_email}&api_key={secret_key}",
+            source="test",
+            max_retries=0,
+        )
+    except api.ApiRequestError as exc:
+        rendered = "".join(traceback.format_exception(exc))
+    assert secret_email not in rendered
+    assert secret_key not in rendered
+
+
 def test_invalid_json_is_retried_then_succeeds():
     session = FakeSession(FakeResponse(ValueError("bad")), FakeResponse({"ok": True}))
     session.responses[0].content = b"not-json"
@@ -174,6 +192,7 @@ def test_openalex_sample_cap_marks_truncated_after_full_page():
     page = next(api.iter_openalex_pages(session, per_page=2, max_records=1))
     assert page.truncated
     assert len(page.items) == 2  # full pulled page is retained
+    assert page.selected_indexes == (0,)
 
 
 def test_openalex_repeated_cursor_is_rejected():
@@ -217,6 +236,16 @@ def test_crossref_repeated_cursor_is_rejected():
                 rows=1,
             )
         )
+
+
+@pytest.mark.parametrize("items", [[], [{"DOI": "10.1234/a"}]])
+def test_crossref_terminal_page_allows_repeated_cursor(items):
+    page = next(api.iter_crossref_pages(
+        FakeSession(_cr_page(items, "*")),
+        contact_email="member@example.org",
+        rows=2,
+    ))
+    assert page.terminal
 
 
 @pytest.mark.parametrize("payload", [{}, {"message": []}, {"message": {"items": [1]}}])

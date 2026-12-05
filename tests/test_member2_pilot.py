@@ -1,15 +1,46 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 
 import pytest
 
 from scripts.member2 import pilot
 
 
+class _Elapsed:
+    def total_seconds(self):
+        return 0.01
+
+
+class _Response:
+    def __init__(self, data, status=200):
+        self._data = data
+        self.status_code = status
+        self.headers = {"Content-Type": "application/json"}
+        self.url = "https://api.test/safe"
+        self.elapsed = _Elapsed()
+        self.content = json.dumps(data).encode("utf-8")
+
+    def json(self):
+        return self._data
+
+
+class _Session:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.calls = 0
+
+    def get(self, url, **kwargs):
+        self.calls += 1
+        return self.responses.pop(0)
+
+
 def _config(tmp_path: Path) -> Path:
     path = tmp_path / "config.yaml"
     path.write_text(
+        "paths:\n  raw: data/raw\n  interim: data/interim\n  final: data/final\n"
+        "  rejected: data/rejected\n  reports: reports\n  manifest: data/raw/MANIFEST.csv\n"
         "api:\n  timeout_seconds: 30\n  max_retries: 3\n  backoff_seconds: 2\n",
         encoding="utf-8",
     )
@@ -29,7 +60,7 @@ def test_exploration_caps_ror_count_before_network(tmp_path):
 
 
 def test_exploration_caps_records_before_network(tmp_path):
-    with pytest.raises(ValueError, match="1-10"):
+    with pytest.raises(ValueError, match="5-10"):
         pilot.run_pilot(
             ror_ids=["R1"],
             years=[2024],
@@ -51,6 +82,18 @@ def test_only_complete_proposed_years_are_allowed(tmp_path, year):
             work_types=[],
             config_path=_config(tmp_path),
         )
+
+
+def test_tiny_pilot_rejects_multiple_years_before_transport(tmp_path):
+    session = _Session()
+    with pytest.raises(ValueError, match="exactly one"):
+        pilot.run_pilot(
+            ror_ids=["R1"], years=[2023, 2024], limit=5,
+            approved_bounded_pilot=False, work_types=[], config_path=_config(tmp_path),
+            output_base=tmp_path / "runs", session=session,
+        )
+    assert session.calls == 0
+    assert not (tmp_path / "runs").exists()
 
 
 def test_missing_openalex_key_stops_before_files_or_network(tmp_path, monkeypatch):
@@ -79,3 +122,51 @@ def test_missing_contact_email_stops_before_files_or_network(tmp_path, monkeypat
             work_types=[],
             config_path=_config(tmp_path),
         )
+
+
+def test_protected_pilot_root_fails_before_transport_or_mkdir(tmp_path, monkeypatch):
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "paths:\n  raw: demo/member2/pilot_runs\n  interim: data/interim\n  final: data/final\n"
+        "  rejected: data/rejected\n  reports: reports\n  manifest: demo/member2/pilot_runs/MANIFEST.csv\n"
+        "api:\n  timeout_seconds: 30\n  max_retries: 0\n  backoff_seconds: 0\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OPENALEX_API_KEY", "dummy")
+    monkeypatch.setenv("CONTACT_EMAIL", "member@example.org")
+    session = _Session()
+    root = pilot.DEFAULT_OUTPUT_BASE / "guard-test"
+    with pytest.raises(PermissionError, match="overlap|protected"):
+        pilot.run_pilot(
+            ror_ids=["R1"], years=[2024], limit=5,
+            approved_bounded_pilot=False, work_types=[], config_path=config,
+            output_base=pilot.DEFAULT_OUTPUT_BASE, session=session, run_id="guard-test",
+        )
+    assert session.calls == 0
+    assert not root.exists()
+
+
+def test_ror_lookup_miss_is_preserved_as_unmatched_evidence(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENALEX_API_KEY", "dummy")
+    monkeypatch.setenv("CONTACT_EMAIL", "member@example.org")
+    session = _Session(_Response({"meta": {"next_cursor": None}, "results": []}))
+    root = pilot.run_pilot(
+        ror_ids=["https://ror.org/missing"], years=[2024], limit=5,
+        approved_bounded_pilot=False, work_types=[], config_path=_config(tmp_path),
+        output_base=tmp_path / "runs", session=session, run_id="miss-test",
+        cr_independent_limit=0, cr_lookup_limit=0, max_http_attempts=3,
+    )
+    mapping = (root / "data" / "interim" / "ror_openalex_mapping.csv").read_text(encoding="utf-8")
+    report = json.loads((root / "reports" / "pilot_report.json").read_text(encoding="utf-8"))
+    assert "unmatched" in mapping and "no_match" in mapping
+    assert report["streams"]["ror_lookup"]["missing"] == 1
+    assert report["status"] == "partial"
+
+
+def test_shared_attempt_budget_counts_retries():
+    inner = _Session(_Response({}, 503), _Response({}, 503))
+    budget = pilot.BudgetedSession(inner, 1)
+    with pytest.raises(pilot.AttemptBudgetExceeded):
+        budget.get("https://api.test")
+        budget.get("https://api.test")
+    assert budget.attempts == 1

@@ -98,6 +98,9 @@ class ApiPage:
     response: JsonResponse
     terminal: bool
     truncated: bool
+    # The immutable snapshot always contains every item returned by the API.
+    # This mask records which page positions belong to the bounded sample.
+    selected_indexes: tuple[int, ...] | None = None
 
 
 def sanitize_url(url: str) -> str:
@@ -197,11 +200,13 @@ def request_json(
                 timeout=timeout_seconds,
             )
         except (requests.Timeout, requests.ConnectionError) as exc:
-            last_error = exc
+            # Never retain or chain a transport exception: third-party clients
+            # may include the complete URL, headers, or contact data in it.
+            last_error = ApiRequestError(f"{source} transport failure: {type(exc).__name__}")
             if attempt >= attempts_allowed:
                 raise ApiRequestError(
                     f"{source} request failed after {attempt} attempts: {type(exc).__name__}"
-                ) from exc
+                ) from None
             delay = _backoff_delay(attempt, backoff_seconds, None, max_wait_seconds)
             LOGGER.warning("%s transport retry attempt=%s delay=%.1fs", source, attempt, delay)
             sleep(delay)
@@ -263,12 +268,12 @@ def request_json(
         if attempt >= attempts_allowed:
             raise ApiRequestError(
                 f"{source} returned invalid JSON after {attempt} attempts"
-            ) from last_error
+            ) from None
         delay = _backoff_delay(attempt, backoff_seconds, None, max_wait_seconds)
         LOGGER.warning("%s JSON retry attempt=%s delay=%.1fs", source, attempt, delay)
         sleep(delay)
 
-    raise ApiRequestError(f"{source} request failed") from last_error
+    raise ApiRequestError(f"{source} request failed") from None
 
 
 def _authorization_header(api_key: str | None) -> dict[str, str]:
@@ -328,11 +333,13 @@ def iter_openalex_pages(
         next_cursor = meta.get("next_cursor")
         if next_cursor is not None and not isinstance(next_cursor, str):
             raise ApiShapeError("OpenAlex meta.next_cursor must be a string or null")
-        if next_cursor == cursor or (next_cursor is not None and next_cursor in seen_cursors):
+        terminal = not results and next_cursor is None
+        if not terminal and (next_cursor == cursor or (next_cursor is not None and next_cursor in seen_cursors)):
             raise PaginationError("OpenAlex cursor did not advance")
 
-        pulled += len(results)
-        terminal = not results and next_cursor is None
+        remaining = len(results) if max_records is None else max(0, max_records - pulled)
+        selected_indexes = tuple(range(min(len(results), remaining)))
+        pulled += len(selected_indexes)
         capped = (max_records is not None and pulled >= max_records) or page_number >= max_pages
         truncated = capped and not terminal and next_cursor is not None
         yield ApiPage(
@@ -345,6 +352,7 @@ def iter_openalex_pages(
             response=response,
             terminal=terminal,
             truncated=truncated,
+            selected_indexes=selected_indexes,
         )
         if terminal or capped or next_cursor is None:
             return
@@ -405,11 +413,13 @@ def iter_crossref_pages(
         next_cursor = message.get("next-cursor")
         if next_cursor is not None and not isinstance(next_cursor, str):
             raise ApiShapeError("Crossref message.next-cursor must be a string or null")
-        if next_cursor == cursor or (next_cursor is not None and next_cursor in seen_cursors):
+        terminal = len(items) < rows or next_cursor is None
+        if not terminal and (next_cursor == cursor or (next_cursor is not None and next_cursor in seen_cursors)):
             raise PaginationError("Crossref cursor did not advance")
 
-        pulled += len(items)
-        terminal = len(items) < rows or next_cursor is None
+        remaining = len(items) if max_records is None else max(0, max_records - pulled)
+        selected_indexes = tuple(range(min(len(items), remaining)))
+        pulled += len(selected_indexes)
         capped = (max_records is not None and pulled >= max_records) or page_number >= max_pages
         truncated = capped and not terminal
         yield ApiPage(
@@ -422,6 +432,7 @@ def iter_crossref_pages(
             response=response,
             terminal=terminal,
             truncated=truncated,
+            selected_indexes=selected_indexes,
         )
         if terminal or capped:
             return

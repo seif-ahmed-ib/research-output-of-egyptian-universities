@@ -1,8 +1,4 @@
-"""Run a bounded, isolated live API exploration for Member 2.
-
-The command never writes the official manifest or canonical interim datasets.
-Every run gets its own directory under ``demo/member2/pilot_runs``.
-"""
+"""Run a bounded, isolated Member 2 API pilot with offline-replay evidence."""
 
 from __future__ import annotations
 
@@ -11,28 +7,47 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 import pandas as pd
 import requests
 import yaml
 
-from src.api import (
-    ApiPage,
-    ApiShapeError,
-    crossref_lookup_doi,
-    iter_crossref_pages,
-    iter_openalex_pages,
-)
+from src.api import ApiPage, ApiRequestError, crossref_lookup_doi, iter_crossref_pages, iter_openalex_pages
 from src.collect import extract_snapshot_files, save_page_snapshot, write_extract_csv
+from src.output_guard import SyntheticPaths, guarded_output_path, write_demo_outputs
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = PROJECT_ROOT / "config.yaml"
+DEFAULT_OUTPUT_BASE = PROJECT_ROOT / "demo" / "member2" / "pilot_runs"
+ALLOWED_WORK_TYPES = {"article", "review", "conference-paper", "data-paper", "software-paper"}
+MAPPING_COLUMNS = ("ror_id", "openalex_institution_id", "display_name", "status", "reason", "raw_ref")
 
 
-def _request_options(config: dict) -> dict:
-    api = config["api"]
+class AttemptBudgetExceeded(ApiRequestError):
+    """The approved shared HTTP-attempt budget was exhausted."""
+
+
+class BudgetedSession:
+    """Count every HTTP attempt, including retries, across every stream."""
+
+    def __init__(self, session: Any, max_attempts: int):
+        self._session = session
+        self.max_attempts = max_attempts
+        self.attempts = 0
+
+    def get(self, url: str, **kwargs: Any):
+        if self.attempts >= self.max_attempts:
+            raise AttemptBudgetExceeded("Shared HTTP attempt budget exhausted") from None
+        self.attempts += 1
+        return self._session.get(url, **kwargs)
+
+
+def _request_options(config: dict[str, Any]) -> dict[str, Any]:
+    api = config.get("api")
+    if not isinstance(api, dict):
+        raise ValueError("Config requires api settings")
     return {
         "timeout_seconds": float(api["timeout_seconds"]),
         "max_retries": int(api["max_retries"]),
@@ -40,41 +55,115 @@ def _request_options(config: dict) -> dict:
     }
 
 
-def _save_page(page, root: Path, source: str, query_id: str) -> Path:
-    folder = root / "data" / "raw" / source / query_id
-    folder.mkdir(parents=True, exist_ok=True)
-    destination = folder / f"page_{page.page_number:04d}.json"
-    save_page_snapshot(
-        page,
-        destination,
-        project_root=root,
+def _validate_scope(
+    *, ror_ids: Sequence[str], years: Sequence[int], limit: int,
+    approved_bounded_pilot: bool, work_types: Sequence[str],
+    cr_independent_limit: int, cr_lookup_limit: int,
+    max_pages: int, max_http_attempts: int,
+) -> None:
+    max_rors = 5 if approved_bounded_pilot else 2
+    max_limit = 1000 if approved_bounded_pilot else 10
+    min_limit = 1 if approved_bounded_pilot else 5
+    if not ror_ids or len(ror_ids) > max_rors or any(not isinstance(v, str) or not v.strip() for v in ror_ids):
+        raise ValueError(f"This mode permits 1-{max_rors} nonblank ROR IDs")
+    if len(set(ror_ids)) != len(ror_ids):
+        raise ValueError("ROR IDs must be unique")
+    if not years or any(year < 2016 or year > 2025 for year in years):
+        raise ValueError("Pilot years must be complete years within 2016-2025")
+    if not approved_bounded_pilot and len(years) != 1:
+        raise ValueError("Tiny pilot requires exactly one complete year")
+    if approved_bounded_pilot and len(years) > 2:
+        raise ValueError("Bounded pilot permits at most two complete years")
+    if not min_limit <= limit <= max_limit:
+        raise ValueError(f"This mode permits a total selected OpenAlex cap of {min_limit}-{max_limit}")
+    if cr_independent_limit < 0 or cr_lookup_limit < 0:
+        raise ValueError("Crossref stream caps cannot be negative")
+    if not approved_bounded_pilot and (cr_independent_limit > 5 or cr_lookup_limit > 5):
+        raise ValueError("Tiny pilot Crossref caps cannot exceed 5 per stream")
+    if max_pages <= 0 or (not approved_bounded_pilot and max_pages > 6):
+        raise ValueError("Tiny pilot max_pages must be between 1 and 6")
+    if max_http_attempts <= 0 or (not approved_bounded_pilot and max_http_attempts > 30):
+        raise ValueError("Tiny pilot HTTP-attempt budget must be between 1 and 30")
+    if set(work_types) - ALLOWED_WORK_TYPES:
+        raise ValueError("Pilot work types must use the five proposed OpenAlex categories")
+
+
+def _safe_run_id(value: str) -> bool:
+    return bool(value) and all(ch.isalnum() or ch in "_-" for ch in value)
+
+
+def _page_target(guard: SyntheticPaths, root: Path, source: str, query_id: str, page_number: int) -> Path:
+    target = root / "data" / "raw" / source / query_id / f"page_{page_number:04d}.json"
+    guarded_output_path(
+        target, synthetic=True, project_root=guard.project_root,
+        demo_root=root, protected_extra=guard.protected,
+    )
+    return target
+
+
+def _save_page(page: ApiPage, root: Path, guard: SyntheticPaths) -> tuple[Path, str]:
+    target = _page_target(guard, root, page.source, page.query_id, page.page_number)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    evidence = save_page_snapshot(
+        page, target, project_root=root, allowed_raw_root=root / "data" / "raw",
         manifest_path=root / "data" / "raw" / "MANIFEST.csv",
         notes=(
-            f"member2 bounded pilot; query_id={query_id}; pulled_rows={len(page.items)}; "
-            f"terminal={str(page.terminal).lower()}; truncated={str(page.truncated).lower()}"
+            f"member2 bounded pilot; query_id={page.query_id}; pulled_rows={len(page.items)}; "
+            f"selected_rows={len(page.selected_indexes or ())}; terminal={str(page.terminal).lower()}; "
+            f"truncated={str(page.truncated).lower()}"
         ),
     )
-    return destination
+    return target, evidence.file
+
+
+def _request_row(page: ApiPage, *, stream: str) -> dict[str, Any]:
+    selected = len(page.selected_indexes or ())
+    return {
+        "source": page.source, "stream": stream, "query_id": page.query_id,
+        "safe_url": page.response.metadata.safe_url, "pulled": len(page.items),
+        "selected": selected, "nonselected": len(page.items) - selected,
+        "attempts_for_response": page.response.metadata.attempts,
+        "headers": page.response.metadata.headers, "bytes": len(page.response.content),
+        "elapsed_seconds": page.response.metadata.elapsed_seconds,
+        "terminal": page.terminal, "truncated": page.truncated,
+    }
 
 
 def run_pilot(
-    *,
-    ror_ids: Sequence[str],
-    years: Sequence[int],
-    limit: int,
-    approved_bounded_pilot: bool,
-    work_types: Sequence[str],
-    config_path: Path,
+    *, ror_ids: Sequence[str], years: Sequence[int], limit: int,
+    approved_bounded_pilot: bool, work_types: Sequence[str], config_path: Path,
+    output_base: Path = DEFAULT_OUTPUT_BASE, cr_independent_limit: int = 2,
+    cr_lookup_limit: int = 3, max_pages: int = 6, max_http_attempts: int = 24,
+    session: Any | None = None, run_id: str | None = None,
 ) -> Path:
-    max_rors = 5 if approved_bounded_pilot else 2
-    max_limit = 1000 if approved_bounded_pilot else 10
-    if not ror_ids or len(ror_ids) > max_rors:
-        raise ValueError(f"This mode permits 1-{max_rors} ROR IDs")
-    if not years or any(year < 2016 or year > 2025 for year in years):
-        raise ValueError("Pilot years must be complete years within 2016-2025")
-    if not 1 <= limit <= max_limit:
-        raise ValueError(f"This mode permits a record cap of 1-{max_limit} per query")
+    """Execute one approved, globally bounded run and persist replay metadata."""
 
+    _validate_scope(
+        ror_ids=ror_ids, years=years, limit=limit,
+        approved_bounded_pilot=approved_bounded_pilot, work_types=work_types,
+        cr_independent_limit=cr_independent_limit, cr_lookup_limit=cr_lookup_limit,
+        max_pages=max_pages, max_http_attempts=max_http_attempts,
+    )
+    config_file = Path(config_path).resolve()
+    config = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    if not isinstance(config, dict):
+        raise ValueError("Config root must be a mapping")
+    options = _request_options(config)
+    actual_run_id = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    if not _safe_run_id(actual_run_id):
+        raise ValueError("run_id must be a safe UTC-style identifier")
+    root = (Path(output_base).resolve() / actual_run_id).resolve()
+    guard = SyntheticPaths.from_config(PROJECT_ROOT, config_file, root)
+    fixed = guard.preflight({
+        "manifest": root / "data" / "raw" / "MANIFEST.csv",
+        "selection": root / "data" / "raw" / "selection.json",
+        "oa_extract": root / "data" / "interim" / "openalex_works.csv",
+        "cr_extract": root / "data" / "interim" / "crossref_works.csv",
+        "crosswalk": root / "data" / "interim" / "ror_openalex_mapping.csv",
+        "report": root / "reports" / "pilot_report.json",
+    })
+    if root.exists():
+        raise FileExistsError(root)
     api_key = os.environ.get("OPENALEX_API_KEY")
     contact_email = os.environ.get("CONTACT_EMAIL")
     if not api_key:
@@ -82,190 +171,167 @@ def run_pilot(
     if not contact_email or "@" not in contact_email:
         raise RuntimeError("CONTACT_EMAIL is required for Crossref polite access")
 
-    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    options = _request_options(config)
-    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    root = PROJECT_ROOT / "demo" / "member2" / "pilot_runs" / run_id
     (root / "data" / "raw").mkdir(parents=True, exist_ok=False)
-    session = requests.Session()
-
+    budgeted = BudgetedSession(session or requests.Session(), max_http_attempts)
     oa_paths: list[Path] = []
     cr_paths: list[Path] = []
-    mappings: list[dict] = []
-    request_evidence: list[dict] = []
-
-    for ror_index, ror_id in enumerate(ror_ids, start=1):
-        query_id = f"oa_institution_{ror_index:03d}"
-        page = next(iter_openalex_pages(
-            session,
-            endpoint="institutions",
-            params={"filter": f"ror:{ror_id}"},
-            query_id=query_id,
-            api_key=api_key,
-            per_page=2,
-            max_pages=1,
-            max_records=2,
-            request_options=options,
-        ))
-        _save_page(page, root, "openalex", query_id)
-        if len(page.items) != 1:
-            raise ApiShapeError(f"ROR {ror_id} resolved to {len(page.items)} OpenAlex institutions")
-        institution = page.items[0]
-        institution_id = institution.get("id")
-        if not isinstance(institution_id, str) or not institution_id:
-            raise ApiShapeError("OpenAlex institution lookup returned no ID")
-        mappings.append({
-            "ror_id": ror_id,
-            "openalex_institution_id": institution_id,
-            "display_name": institution.get("display_name"),
-        })
-        request_evidence.append({
-            "source": "openalex",
-            "query_id": query_id,
-            "safe_url": page.response.metadata.safe_url,
-            "rows": len(page.items),
-            "headers": page.response.metadata.headers,
-            "bytes": len(page.response.content),
-            "elapsed_seconds": page.response.metadata.elapsed_seconds,
-        })
-
-        for year in years:
-            oa_page_size = min(100 if approved_bounded_pilot else 5, limit)
-            filters = [
-                f"institutions.id:{institution_id}",
-                f"from_publication_date:{year}-01-01",
-                f"to_publication_date:{year}-12-31",
-            ]
-            if work_types:
-                filters.append("type:" + "|".join(work_types))
-            query_id = f"oa_works_{ror_index:03d}_{year}"
-            for page in iter_openalex_pages(
-                session,
-                params={"filter": ",".join(filters)},
-                query_id=query_id,
-                api_key=api_key,
-                per_page=oa_page_size,
-                max_pages=max(1, (limit + oa_page_size - 1) // oa_page_size),
-                max_records=limit,
-                request_options=options,
-            ):
-                oa_paths.append(_save_page(page, root, "openalex", query_id))
-                request_evidence.append({
-                    "source": "openalex",
-                    "query_id": query_id,
-                    "safe_url": page.response.metadata.safe_url,
-                    "rows": len(page.items),
-                    "headers": page.response.metadata.headers,
-                    "bytes": len(page.response.content),
-                    "elapsed_seconds": page.response.metadata.elapsed_seconds,
-                    "truncated": page.truncated,
-                })
-
-            affiliation_name = institution.get("display_name")
-            if isinstance(affiliation_name, str) and affiliation_name.strip():
-                query_id = f"cr_affiliation_{ror_index:03d}_{year}"
-                cr_cap = min(5, limit)
-                cr_page_size = min(2, cr_cap)
-                for page in iter_crossref_pages(
-                    session,
-                    params={
-                        "query.affiliation": affiliation_name,
-                        "filter": f"from-pub-date:{year}-01-01,until-pub-date:{year}-12-31",
-                    },
-                    query_id=query_id,
-                    contact_email=contact_email,
-                    rows=cr_page_size,
-                    max_pages=max(1, (cr_cap + cr_page_size - 1) // cr_page_size),
-                    max_records=cr_cap,
-                    request_options=options,
-                ):
-                    cr_paths.append(_save_page(page, root, "crossref", query_id))
-                    request_evidence.append({
-                        "source": "crossref",
-                        "query_id": query_id,
-                        "safe_url": page.response.metadata.safe_url,
-                        "rows": len(page.items),
-                        "headers": page.response.metadata.headers,
-                        "bytes": len(page.response.content),
-                        "elapsed_seconds": page.response.metadata.elapsed_seconds,
-                        "truncated": page.truncated,
-                        "evidence_warning": "query.affiliation candidates require record-level affiliation verification",
-                    })
-
-    oa_extract = extract_snapshot_files(oa_paths, source="openalex", project_root=root)
-    # DOI enrichment is capped to the first 10 distinct observed DOI values.
-    dois = [str(value) for value in oa_extract["doi"].dropna().drop_duplicates().head(10)]
-    for doi_index, doi in enumerate(dois, start=1):
-        response = crossref_lookup_doi(
-            session,
-            doi,
-            contact_email=contact_email,
-            request_options=options,
-        )
-        if response is None:
-            request_evidence.append({
-                "source": "crossref",
-                "query_id": f"cr_lookup_{doi_index:03d}",
-                "lookup": "miss",
-            })
-            continue
-        message = response.data["message"]
-        page = ApiPage(
-            source="crossref",
-            query_id=f"cr_lookup_{doi_index:03d}",
-            page_number=1,
-            cursor="lookup",
-            next_cursor=None,
-            items=[message],
-            response=response,
-            terminal=True,
-            truncated=False,
-        )
-        cr_paths.append(_save_page(page, root, "crossref", page.query_id))
-        request_evidence.append({
-            "source": "crossref",
-            "query_id": page.query_id,
-            "lookup": "hit",
-            "safe_url": response.metadata.safe_url,
-            "rows": 1,
-            "headers": response.metadata.headers,
-            "bytes": len(response.content),
-            "elapsed_seconds": response.metadata.elapsed_seconds,
-        })
-
-    cr_extract = extract_snapshot_files(cr_paths, source="crossref", project_root=root)
-    interim = root / "data" / "interim"
-    interim.mkdir(parents=True)
-    write_extract_csv(oa_extract, interim / "openalex_works.csv")
-    write_extract_csv(cr_extract, interim / "crossref_works.csv")
-    pd.DataFrame(mappings).to_csv(interim / "ror_openalex_mapping.csv", index=False, encoding="utf-8")
-
-    report = {
-        "dataset_mode": "pilot",
-        "run_id": run_id,
-        "scope": {
-            "ror_ids": list(ror_ids),
-            "years": list(years),
-            "work_types": list(work_types),
-            "record_cap_per_query": limit,
-            "approved_bounded_pilot": approved_bounded_pilot,
-        },
-        "counts": {
-            "openalex_occurrences": len(oa_extract),
-            "crossref_occurrences": len(cr_extract),
-            "crossref_lookup_candidates": len(dois),
-        },
-        "ror_openalex_mapping": mappings,
-        "requests": request_evidence,
-        "limitations": [
-            "Crossref affiliation search results are candidates, not automatically proven university records.",
-            "Pilot scope is not a global coverage claim or approval for production collection.",
-            "Extracts are pre-cleaning occurrences and must go to Member 4 before official integration.",
-        ],
+    selections: dict[str, list[int]] = {}
+    mappings: list[dict[str, Any]] = []
+    requests_evidence: list[dict[str, Any]] = []
+    streams: dict[str, dict[str, int]] = {
+        "openalex_works": {"pulled": 0, "selected": 0, "pages": 0},
+        "crossref_independent": {"pulled": 0, "selected": 0, "pages": 0},
+        "crossref_doi_lookup": {"hits": 0, "misses": 0, "selected": 0},
+        "ror_lookup": {"matched": 0, "missing": 0, "ambiguous": 0, "pages": 0},
     }
-    reports = root / "reports"
-    reports.mkdir(parents=True)
-    (reports / "pilot_report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    status = "complete"
+    failure: dict[str, str] | None = None
+
+    try:
+        for ror_index, ror_id in enumerate(ror_ids, start=1):
+            query_id = f"oa_institution_{ror_index:03d}"
+            page = next(iter_openalex_pages(
+                budgeted, endpoint="institutions", params={"filter": f"ror:{ror_id}"},
+                query_id=query_id, api_key=api_key, per_page=2, max_pages=1,
+                max_records=2, request_options=options,
+            ))
+            _, relative = _save_page(page, root, guard)
+            streams["ror_lookup"]["pages"] += 1
+            requests_evidence.append(_request_row(page, stream="ror_lookup"))
+            lookup_ref = json.dumps({"file": relative, "locator": "/results"}, sort_keys=True, separators=(",", ":"))
+            if len(page.items) == 0:
+                streams["ror_lookup"]["missing"] += 1
+                mappings.append({"ror_id": ror_id, "openalex_institution_id": None, "display_name": None,
+                                 "status": "unmatched", "reason": "no_match", "raw_ref": lookup_ref})
+                continue
+            if len(page.items) != 1:
+                streams["ror_lookup"]["ambiguous"] += 1
+                mappings.append({"ror_id": ror_id, "openalex_institution_id": None, "display_name": None,
+                                 "status": "ambiguous", "reason": f"{len(page.items)}_matches", "raw_ref": lookup_ref})
+                continue
+            institution = page.items[0]
+            institution_id = institution.get("id")
+            if not isinstance(institution_id, str) or not institution_id.strip():
+                raise ValueError("OpenAlex institution lookup returned no ID")
+            streams["ror_lookup"]["matched"] += 1
+            mappings.append({
+                "ror_id": ror_id, "openalex_institution_id": institution_id,
+                "display_name": institution.get("display_name"), "status": "matched", "reason": None,
+                "raw_ref": json.dumps({"file": relative, "locator": "/results/0", "source_id": institution_id},
+                                      sort_keys=True, separators=(",", ":")),
+            })
+
+            for year in years:
+                remaining_oa = limit - streams["openalex_works"]["selected"]
+                if remaining_oa <= 0:
+                    break
+                filters = [f"institutions.id:{institution_id}", f"from_publication_date:{year}-01-01",
+                           f"to_publication_date:{year}-12-31"]
+                if work_types:
+                    filters.append("type:" + "|".join(work_types))
+                query_id = f"oa_works_{ror_index:03d}_{year}"
+                for work_page in iter_openalex_pages(
+                    budgeted, params={"filter": ",".join(filters)}, query_id=query_id,
+                    api_key=api_key, per_page=min(2 if not approved_bounded_pilot else 100, max(1, remaining_oa)),
+                    max_pages=max_pages, max_records=remaining_oa, request_options=options,
+                ):
+                    saved, relative = _save_page(work_page, root, guard)
+                    oa_paths.append(saved)
+                    selections[relative] = list(work_page.selected_indexes or ())
+                    requests_evidence.append(_request_row(work_page, stream="openalex_works"))
+                    streams["openalex_works"]["pulled"] += len(work_page.items)
+                    streams["openalex_works"]["selected"] += len(work_page.selected_indexes or ())
+                    streams["openalex_works"]["pages"] += 1
+
+                remaining_cr = cr_independent_limit - streams["crossref_independent"]["selected"]
+                affiliation_name = institution.get("display_name")
+                if remaining_cr > 0 and isinstance(affiliation_name, str) and affiliation_name.strip():
+                    query_id = f"cr_affiliation_{ror_index:03d}_{year}"
+                    for cr_page in iter_crossref_pages(
+                        budgeted,
+                        params={"query.affiliation": affiliation_name,
+                                "filter": f"from-pub-date:{year}-01-01,until-pub-date:{year}-12-31"},
+                        query_id=query_id, contact_email=contact_email, rows=min(2, remaining_cr),
+                        max_pages=max_pages, max_records=remaining_cr, request_options=options,
+                    ):
+                        saved, relative = _save_page(cr_page, root, guard)
+                        cr_paths.append(saved)
+                        selections[relative] = list(cr_page.selected_indexes or ())
+                        evidence = _request_row(cr_page, stream="crossref_independent")
+                        evidence["evidence_warning"] = "Affiliation query candidates require record-level verification"
+                        requests_evidence.append(evidence)
+                        streams["crossref_independent"]["pulled"] += len(cr_page.items)
+                        streams["crossref_independent"]["selected"] += len(cr_page.selected_indexes or ())
+                        streams["crossref_independent"]["pages"] += 1
+
+        if streams["openalex_works"]["selected"] < limit:
+            status = "partial"
+        oa_extract = extract_snapshot_files(oa_paths, source="openalex", project_root=root, selections=selections)
+        streams["openalex_works"]["extracted"] = len(oa_extract)
+        streams["openalex_works"]["extraction_rejected"] = 0
+        dois = [str(value) for value in oa_extract["doi"].dropna().drop_duplicates().head(cr_lookup_limit)]
+        for doi_index, doi in enumerate(dois, start=1):
+            attempts_before = budgeted.attempts
+            response = crossref_lookup_doi(budgeted, doi, contact_email=contact_email, request_options=options)
+            query_id = f"cr_lookup_{doi_index:03d}"
+            if response is None:
+                streams["crossref_doi_lookup"]["misses"] += 1
+                requests_evidence.append({"source": "crossref", "stream": "crossref_doi_lookup",
+                                          "query_id": query_id, "lookup": "miss",
+                                          "attempts": budgeted.attempts - attempts_before})
+                continue
+            lookup_page = ApiPage(
+                source="crossref", query_id=query_id, page_number=1, cursor="lookup",
+                next_cursor=None, items=[response.data["message"]], response=response,
+                terminal=True, truncated=False, selected_indexes=(0,),
+            )
+            saved, relative = _save_page(lookup_page, root, guard)
+            cr_paths.append(saved)
+            selections[relative] = [0]
+            streams["crossref_doi_lookup"]["hits"] += 1
+            streams["crossref_doi_lookup"]["selected"] += 1
+            requests_evidence.append(_request_row(lookup_page, stream="crossref_doi_lookup"))
+
+        cr_extract = extract_snapshot_files(cr_paths, source="crossref", project_root=root, selections=selections)
+        streams["crossref_independent"]["extracted"] = streams["crossref_independent"]["selected"]
+        streams["crossref_independent"]["extraction_rejected"] = 0
+        streams["crossref_doi_lookup"]["extracted"] = streams["crossref_doi_lookup"]["selected"]
+        streams["crossref_doi_lookup"]["extraction_rejected"] = 0
+        (root / "data" / "interim").mkdir(parents=True, exist_ok=True)
+        write_extract_csv(oa_extract, fixed["oa_extract"])
+        write_extract_csv(cr_extract, fixed["cr_extract"])
+        write_demo_outputs(
+            {"selection": fixed["selection"], "crosswalk": fixed["crosswalk"]},
+            {
+                "selection": json.dumps({"version": 1, "selected_indexes_by_file": selections}, indent=2, sort_keys=True) + "\n",
+                "crosswalk": pd.DataFrame(mappings, columns=MAPPING_COLUMNS),
+            },
+        )
+    except Exception as exc:
+        status = "failed"
+        failure = {"category": type(exc).__name__, "reason": str(exc)}
+        raise
+    finally:
+        report = {
+            "dataset_mode": "pilot", "run_id": actual_run_id, "status": status, "failure": failure,
+            "scope": {
+                "ror_ids": list(ror_ids), "years": list(years), "work_types": list(work_types),
+                "openalex_selected_total_cap": limit,
+                "crossref_independent_selected_cap": cr_independent_limit,
+                "crossref_doi_lookup_cap": cr_lookup_limit, "max_pages_per_query": max_pages,
+                "max_http_attempts_shared": max_http_attempts,
+                "approved_bounded_pilot": approved_bounded_pilot,
+            },
+            "http_attempts_used": budgeted.attempts, "streams": streams,
+            "ror_openalex_mapping": mappings, "requests": requests_evidence,
+            "limitations": [
+                "Crossref affiliation search results are candidates, not automatically proven university records.",
+                "Pilot scope is not a global coverage claim or approval for production collection.",
+                "Extracts are pre-cleaning occurrences and must go to Member 4 before official integration.",
+            ],
+        }
+        write_demo_outputs({"report": fixed["report"]},
+                           {"report": json.dumps(report, indent=2, sort_keys=True) + "\n"})
     return root
 
 
@@ -273,18 +339,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Bounded Member 2 OpenAlex/Crossref pilot")
     parser.add_argument("--ror", action="append", required=True, dest="ror_ids")
     parser.add_argument("--year", action="append", required=True, type=int, dest="years")
-    parser.add_argument("--limit", type=int, default=10)
+    parser.add_argument("--limit", type=int, default=5, help="Total selected OpenAlex records across the run")
     parser.add_argument("--work-type", action="append", default=[])
+    parser.add_argument("--cr-independent-limit", type=int, default=2)
+    parser.add_argument("--cr-lookup-limit", type=int, default=3)
+    parser.add_argument("--max-pages", type=int, default=6)
+    parser.add_argument("--max-http-attempts", type=int, default=24)
     parser.add_argument("--approved-bounded-pilot", action="store_true")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--output-base", type=Path, default=DEFAULT_OUTPUT_BASE)
     args = parser.parse_args(argv)
     root = run_pilot(
-        ror_ids=args.ror_ids,
-        years=args.years,
-        limit=args.limit,
-        approved_bounded_pilot=args.approved_bounded_pilot,
-        work_types=args.work_type,
-        config_path=args.config,
+        ror_ids=args.ror_ids, years=args.years, limit=args.limit,
+        approved_bounded_pilot=args.approved_bounded_pilot, work_types=args.work_type,
+        config_path=args.config, output_base=args.output_base,
+        cr_independent_limit=args.cr_independent_limit, cr_lookup_limit=args.cr_lookup_limit,
+        max_pages=args.max_pages, max_http_attempts=args.max_http_attempts,
     )
     print(f"Pilot completed in {root}")
     return 0

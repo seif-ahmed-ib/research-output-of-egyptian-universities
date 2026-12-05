@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -157,6 +158,32 @@ def test_malformed_saved_snapshot_fails(tmp_path, source, payload):
         collect.extract_snapshot_file(path, source=source, project_root=tmp_path)
 
 
+@pytest.mark.parametrize("items", [None, {}, "bad"])
+def test_crossref_list_envelope_does_not_become_fake_lookup(tmp_path, items):
+    path = tmp_path / "page.json"
+    path.write_text(json.dumps({"message": {"items": items}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="items"):
+        collect.extract_snapshot_file(path, source="crossref", project_root=tmp_path)
+
+
+@pytest.mark.parametrize("body", ['{"results":[],"results":[]}', '{"results":NaN}'])
+def test_offline_json_is_strict(tmp_path, body):
+    path = tmp_path / "page.json"
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid saved JSON"):
+        collect.extract_snapshot_file(path, source="openalex", project_root=tmp_path)
+
+
+def test_offline_selection_preserves_original_locator(tmp_path):
+    path = tmp_path / "data" / "raw" / "openalex" / "page.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"results": [_openalex_record(id=f"W{i}") for i in range(5)]}), encoding="utf-8")
+    frame = collect.extract_snapshot_file(
+        path, source="openalex", project_root=tmp_path, selected_indexes=[1, 4]
+    )
+    assert [json.loads(value)["locator"] for value in frame["raw_ref"]] == ["/results/1", "/results/4"]
+
+
 def _page(content: bytes, items: list[dict]) -> api.ApiPage:
     metadata = api.ResponseMetadata(
         source="openalex",
@@ -202,6 +229,25 @@ def test_snapshot_saves_exact_bytes_hash_and_manifest(tmp_path):
     assert "api_key" not in saved.loc[0, "source_url"]
 
 
+def test_full_page_manifest_count_and_bounded_offline_selection(tmp_path):
+    root = tmp_path / "pilot"
+    raw_dir = root / "data" / "raw" / "openalex"
+    raw_dir.mkdir(parents=True)
+    items = [_openalex_record(id=f"W{i}") for i in range(5)]
+    body = json.dumps({"results": items, "meta": {"next_cursor": "next"}}).encode("utf-8")
+    page = replace(_page(body, items), selected_indexes=(0, 1), truncated=True)
+    target = raw_dir / "page.json"
+    manifest = root / "data" / "raw" / "MANIFEST.csv"
+    evidence = collect.save_page_snapshot(page, target, project_root=root, manifest_path=manifest)
+    extracted = collect.extract_snapshot_file(
+        target, source="openalex", project_root=root, selected_indexes=page.selected_indexes
+    )
+    assert evidence.rows == 5
+    assert pd.read_csv(manifest).loc[0, "rows"] == 5
+    assert len(extracted) == 2
+    assert [json.loads(value)["locator"] for value in extracted["raw_ref"]] == ["/results/0", "/results/1"]
+
+
 def test_snapshot_cache_reuse_keeps_original_manifest_time(tmp_path):
     root = tmp_path / "pilot"
     raw_dir = root / "data" / "raw" / "openalex"
@@ -214,6 +260,29 @@ def test_snapshot_cache_reuse_keeps_original_manifest_time(tmp_path):
     assert first.created and not second.created
     assert not second.manifest_registered
     assert second.retrieved_at_utc == first.retrieved_at_utc
+
+
+def test_snapshot_outside_run_root_fails_before_write(tmp_path):
+    root = tmp_path / "pilot"
+    (root / "data" / "raw").mkdir(parents=True)
+    outside = tmp_path / "outside.json"
+    with pytest.raises(ValueError, match="outside|subtree|root"):
+        collect.save_page_snapshot(_page(b"{}", []), outside, project_root=root)
+    assert not outside.exists()
+
+
+def test_malformed_manifest_fails_before_raw_write(tmp_path):
+    root = tmp_path / "pilot"
+    raw = root / "data" / "raw"
+    raw.mkdir(parents=True)
+    manifest = raw / "MANIFEST.csv"
+    manifest.write_text("bad,header\n1,2\n", encoding="utf-8")
+    target = raw / "new.json"
+    before = manifest.read_bytes()
+    with pytest.raises(ValueError, match="header"):
+        collect.save_page_snapshot(_page(b"{}", []), target, project_root=root, manifest_path=manifest)
+    assert not target.exists()
+    assert manifest.read_bytes() == before
 
 
 def test_write_extract_csv_is_create_only_by_default(tmp_path):
