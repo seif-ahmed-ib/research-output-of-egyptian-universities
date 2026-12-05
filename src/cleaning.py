@@ -10,6 +10,7 @@ writes work_university links; those belong to M2 and M5.
 from __future__ import annotations
 
 import csv
+import datetime
 import json
 import re
 from dataclasses import dataclass, field
@@ -19,7 +20,7 @@ from typing import Any, Callable, Iterable, Mapping
 import pandas as pd
 from rapidfuzz import fuzz
 
-from src.raw_ref import RawRefError, canonical_raw_ref as _canonical_file_locator, strict_json_loads
+from src.raw_ref import RawRefError, canonical_raw_ref as _canonical_file_locator, occurrence_key, strict_json_loads
 from src.text_processing import normalize_name_for_matching  # M3's approved matching normalizer
 
 # ---------------------------------------------------------------- contracts
@@ -142,14 +143,28 @@ def parse_citation(value: Any) -> tuple[int | None, str]:
     return int(text), "valid"
 
 
-def parse_json_cell(value: Any) -> tuple[str | None, str]:
-    """Return (canonical JSON text, status) with status missing | valid | invalid_json."""
+JSON_EXPECTED_TYPE = {
+    "authorships": list, "institutions": list, "countries": list,
+    "topics": list, "abstract_inverted_index": dict,
+}
+
+
+def parse_json_cell(value: Any, expect: type | None = None) -> tuple[str | None, str]:
+    """Return (canonical JSON text, status) with status missing | valid | invalid_json.
+
+    Strict: duplicate keys, NaN/Infinity and any container other than `expect` are
+    invalid. A JSON literal null is a missing value; known empty [] / {} are kept.
+    """
     text = _raw_text(value)
     if text is None or text.strip() == "":
         return None, "missing"
     try:
-        obj = json.loads(text)
-    except json.JSONDecodeError:
+        obj = strict_json_loads(text)
+    except (ValueError, RawRefError):
+        return None, "invalid_json"
+    if obj is None:
+        return None, "missing"
+    if expect is not None and not isinstance(obj, expect):
         return None, "invalid_json"
     return canonical_json(obj), "valid"
 
@@ -187,11 +202,21 @@ def read_csv_text(path: str | Path) -> pd.DataFrame:
     """
     path = Path(path)
     with open(path, newline="", encoding="utf-8-sig") as fh:
-        header = next(csv.reader(fh), [])
+        records = list(csv.reader(fh))
+    if not records:
+        raise ValueError(f"{path.name}: file is empty (no header row)")
+    header = records[0]
+    if any(not h.strip() for h in header):
+        raise ValueError(f"{path.name}: header contains a blank column name")
     duplicated = sorted({h for h in header if header.count(h) > 1})
     if duplicated:
         raise ValueError(f"{path.name}: duplicate header(s) {duplicated}")
-    return pd.read_csv(path, dtype=str, keep_default_na=False, na_values=[""], encoding="utf-8-sig")
+    for number, row in enumerate(records[1:], start=2):
+        if len(row) != len(header):
+            raise ValueError(
+                f"{path.name}: record {number} has {len(row)} field(s), header has {len(header)}")
+    frame = pd.DataFrame(records[1:], columns=header, dtype=object)
+    return frame.mask(frame == "")
 
 
 # ---------------------------------------------------------------- work cleaning
@@ -293,6 +318,122 @@ def _identity_conflict_any(group: list[dict]) -> str | None:
     return None
 
 
+def _occurrence_conflict(group: list[dict]) -> str | None:
+    """Copies of one occurrence (same file + locator) must agree on every cleaned field."""
+    views = {canonical_json({k: v for k, v in r["v"].items() if k != "raw_ref"}) for r in group}
+    return "incompatible_occurrence_copies" if len(views) > 1 else None
+
+
+def _component_conflict(group: list[dict]) -> str | None:
+    """Conflict type for a linked group, named after the link that is in conflict."""
+    dois = [r["v"]["doi"] for r in group if r["v"]["doi"]]
+    if len(set(dois)) > 1:
+        return "different_doi_for_same_source_id" if _shared_source_id(group) else "different_doi_within_linked_group"
+    titles = {normalize_name(r["v"]["title"]) for r in group} - {None}
+    if len(titles) > 1:
+        if len(set(dois)) == 1 and len(dois) > 1:
+            return "different_title_for_same_doi"
+        return "different_title_for_same_source_id" if _shared_source_id(group) else "different_title_within_linked_group"
+    return None
+
+
+def _shared_source_id(group: list[dict]) -> bool:
+    ids = [r["orig"]["source_id"] for r in group]
+    return len(set(ids)) < len(ids)
+
+
+def _group_key(group: list[dict]) -> str:
+    """Readable key for a linked group: the shared DOI, else the shared source_id."""
+    dois = [r["v"]["doi"] for r in group if r["v"]["doi"]]
+    shared_doi = sorted({d for d in dois if dois.count(d) > 1})
+    if shared_doi:
+        return f"doi={shared_doi[0]}"
+    ids = [r["orig"]["source_id"] for r in group]
+    shared_id = sorted({i for i in ids if ids.count(i) > 1})
+    if shared_id:
+        return f"source_id={shared_id[0]}"
+    return "linked=" + "|".join(sorted(str(i) for i in ids))
+
+
+def _conflict_reason(conflict: str) -> str:
+    return "conflicting_duplicate_doi_within_source" if "doi" in conflict else "conflicting_duplicate_source_id"
+
+
+def _link_dedup(recs: list[dict], *, events: list[dict], handoff: list[dict],
+                conflicts: list[dict], source: str) -> None:
+    """Group occurrences that share a source_id or a non-null DOI (transitively).
+
+    Missing DOIs never link two occurrences. Each linked group keeps one survivor;
+    every other occurrence is rejected with a pointer to it. Incompatible groups are
+    quarantined as conflicts. A DOI missing on the survivor is taken from the group
+    only when the group has exactly one DOI.
+    """
+    active = _active(recs)
+    parent = list(range(len(active)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+
+    by_sid: dict[str, list[int]] = {}
+    by_doi: dict[str, list[int]] = {}
+    for i, rec in enumerate(active):
+        by_sid.setdefault(rec["orig"]["source_id"], []).append(i)
+        if rec["v"]["doi"]:
+            by_doi.setdefault(rec["v"]["doi"], []).append(i)
+    for bucket in list(by_sid.values()) + list(by_doi.values()):
+        for j in bucket[1:]:
+            union(bucket[0], j)
+
+    components: dict[int, list[dict]] = {}
+    for i, rec in enumerate(active):
+        components.setdefault(find(i), []).append(rec)
+
+    for members in components.values():
+        if len(members) < 2:
+            continue
+        conflict = _component_conflict(members)
+        if conflict:
+            for rec in members:
+                _reject(rec, "dedup_doi" if "doi" in conflict else "dedup_source_id", _conflict_reason(conflict))
+            conflicts.append({
+                "source": source,
+                "group_key": _group_key(members),
+                "conflict_type": conflict,
+                "raw_refs": canonical_json([r["raw_ref_key"] for r in members]),
+                "values": canonical_json(sorted({r["v"]["doi"] or "" for r in members})),
+                "decision_status": "pending_team_decision; all occurrences quarantined in rejected",
+            })
+            continue
+        ordered = sorted(members, key=_survivor_key)
+        survivor = ordered[0]
+        group_dois = {r["v"]["doi"] for r in members if r["v"]["doi"]}
+        if survivor["v"]["doi"] is None and len(group_dois) == 1:
+            (doi,) = group_dois
+            _event(events, survivor, "dedup_doi", "doi", None, doi,
+                   "DOI carried from a linked occurrence of the same work", None)
+            survivor["v"]["doi"] = doi
+        for dup in ordered[1:]:
+            if dup["orig"]["source_id"] == survivor["orig"]["source_id"]:
+                step, reason = "dedup_source_id", "duplicate_source_id"
+            elif dup["v"]["doi"] and dup["v"]["doi"] == survivor["v"]["doi"]:
+                step, reason = "dedup_doi", "duplicate_doi_within_source"
+            else:
+                step, reason = "dedup_doi", "duplicate_linked_work"
+            _reject(dup, step, reason)
+            dup["survivor"] = survivor
+            _event(events, dup, step, "__record__", dup["raw_ref_key"], survivor["raw_ref_key"],
+                   f"{reason}: kept survivor {survivor['orig']['source_id']}", survivor)
+            handoff.append(_handoff_row(dup, survivor, reason))
+
+
 def _title_conflict(group: list[dict]) -> str | None:
     titles = {normalize_name(r["v"]["title"]) for r in group} - {None}
     return "different_title_for_same_doi" if len(titles) > 1 else None
@@ -316,9 +457,17 @@ def clean_work_frame(frame: pd.DataFrame, source: str, *, invalid_doi_action: st
     for pos, row in enumerate(frame[WORK_COLUMNS].to_dict("records")):
         orig = {c: _raw_text(row[c]) for c in WORK_COLUMNS}
         raw_key, _ = parse_raw_ref(orig["raw_ref"])
+        occ_key = None
+        if raw_key is not None:
+            try:
+                occ_key = occurrence_key(orig["raw_ref"], source_id=orig["source_id"])
+            except RawRefError:
+                occ_key = None
         recs.append({
             "pos": pos, "source": source, "orig": orig, "v": dict(orig),
-            "raw_ref_key": raw_key or orig["raw_ref"] or "", "rejected": None, "survivor": None,
+            "raw_ref_key": raw_key or orig["raw_ref"] or "", "occ_key": occ_key,
+            "text_ids": all(isinstance(row[c], str) or is_missing(row[c]) for c in ("source_id", "raw_ref")),
+            "rejected": None, "survivor": None,
         })
 
     events: list[dict] = []
@@ -332,6 +481,10 @@ def clean_work_frame(frame: pd.DataFrame, source: str, *, invalid_doi_action: st
         label = (o["source"] or "").strip()
         if ref_status != "valid":
             _reject(rec, "validation", f"invalid_raw_ref ({ref_status})")
+        elif not rec["text_ids"]:
+            _reject(rec, "validation", "non_text_identifier (source_id and raw_ref must be strings)")
+        elif rec["occ_key"] is None:
+            _reject(rec, "validation", "raw_ref_source_id_mismatch")
         elif label != source:
             _reject(rec, "validation", "source_label_mismatch" if label else "missing_source_label")
         elif is_missing(o["source_id"]):
@@ -369,7 +522,7 @@ def clean_work_frame(frame: pd.DataFrame, source: str, *, invalid_doi_action: st
     for rec in _active(recs):
         o, v = rec["orig"], rec["v"]
         for col in JSON_COLUMNS:
-            text, status = parse_json_cell(o[col])
+            text, status = parse_json_cell(o[col], JSON_EXPECTED_TYPE.get(col))
             if status == "invalid_json":
                 v[col] = None
                 _event(events, rec, "json", col, o[col], None, "invalid JSON set to null")
@@ -411,18 +564,14 @@ def clean_work_frame(frame: pd.DataFrame, source: str, *, invalid_doi_action: st
                 _event(events, rec, "citation", "citation_count", o["citation_count"], None,
                        "blank cell set to null")
 
-    # 6-8. duplicates: exact occurrence, repeated source_id, repeated non-null DOI
-    _dedup(recs, key_of=lambda r: r["raw_ref_key"], step="dedup_occurrence",
+    # 6. occurrence duplicates: identity = file + locator; copies must be identical
+    _dedup(recs, key_of=lambda r: r["occ_key"], step="dedup_occurrence",
            dup_reason="duplicate_occurrence_raw_ref", events=events, handoff=handoff,
-           conflicts=conflicts, source=source, group_label="raw_ref")
-    _dedup(recs, key_of=lambda r: r["orig"]["source_id"], step="dedup_source_id",
-           dup_reason="duplicate_source_id", events=events, handoff=handoff,
-           conflicts=conflicts, source=source, group_label="source_id",
-           conflict_of=_identity_conflict_any)
-    _dedup(recs, key_of=lambda r: r["v"]["doi"], step="dedup_doi",
-           dup_reason="duplicate_doi_within_source", events=events, handoff=handoff,
-           conflicts=conflicts, source=source, group_label="doi",
-           conflict_of=_title_conflict)
+           conflicts=conflicts, source=source, group_label="occurrence",
+           conflict_of=_occurrence_conflict)
+
+    # 7-8. linked works: same source_id or same non-null DOI, transitively, one survivor each
+    _link_dedup(recs, events=events, handoff=handoff, conflicts=conflicts, source=source)
 
     survivors = _active(recs)
     cleaned_rows = []
@@ -527,7 +676,8 @@ def build_work_stats(source: str, before: list[dict], cleaned: pd.DataFrame,
                 add(col, "duplicate_valid_rows", stage, int(pd.Series(valid).duplicated(keep=False).sum()) if valid else 0,
                     len(valid))
             elif col in JSON_COLUMNS:
-                add(col, "invalid_count", stage, sum(parse_json_cell(t)[1] == "invalid_json" for t in present),
+                add(col, "invalid_count", stage,
+                    sum(parse_json_cell(t, JSON_EXPECTED_TYPE.get(col))[1] == "invalid_json" for t in present),
                     len(present))
             elif col == "citation_count":
                 parsed = [parse_citation(t) for t in present]
@@ -740,6 +890,14 @@ def _auto_match(name: str | None, norm: str | None, by_norm: dict[str, list[Name
             "reason": "below_threshold", "suggested_ror_id": None, "ranked": ranked_all, "fuzzy_top": fuzzy_top}
 
 
+def occurrence_identity(raw_ref: Any) -> str:
+    """Occurrence identity = canonical file + locator, with no source_id metadata."""
+    try:
+        return occurrence_key(raw_ref, source_id=None)
+    except RawRefError as exc:
+        raise ValueError(f"raw_ref is not a valid occurrence identity: {exc}") from exc
+
+
 def _load_decisions(decisions: pd.DataFrame | None, wiki_refs: set[str], pool: dict) -> dict[str, dict]:
     """Reviewed human decisions keyed by occurrence raw_ref. Stale or unsafe rows raise."""
     if decisions is None or decisions.empty:
@@ -748,23 +906,31 @@ def _load_decisions(decisions: pd.DataFrame | None, wiki_refs: set[str], pool: d
     out: dict[str, dict] = {}
     for row in decisions.to_dict("records"):
         ref, _ = parse_raw_ref(row["raw_ref"])
-        if ref is None or ref not in wiki_refs:
+        ident = occurrence_identity(row["raw_ref"]) if ref is not None else None
+        if ident is None or ident not in wiki_refs:
             raise ValueError(f"decision refers to an unknown Wikipedia occurrence: {row['raw_ref']!r}")
-        if ref in out:
-            raise ValueError(f"duplicate decision for occurrence {ref}")
+        if ident in out:
+            raise ValueError(f"duplicate decision for occurrence {ident}")
         decision = (row["decision"] or "").strip()
         if decision not in {"accepted", "rejected"}:
             raise ValueError(f"decision must be accepted or rejected, got {decision!r}")
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", row["reviewed_on"] or ""):
+        reviewed_on = (row["reviewed_on"] or "").strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", reviewed_on):
             raise ValueError(f"reviewed_on must be YYYY-MM-DD for {ref}")
+        try:
+            datetime.date.fromisoformat(reviewed_on)
+        except ValueError as exc:
+            raise ValueError(f"reviewed_on is not a real calendar date for {ref}: {reviewed_on!r}") from exc
+        if not (row["reviewer"] or "").strip() or not (row["reason"] or "").strip():
+            raise ValueError(f"reviewer and reason are required for {ref}")
         rid = (row["ror_id"] or "").strip() or None
         if decision == "accepted":
             if rid is None or rid not in pool or not _eligible_for_acceptance(pool, rid):
                 raise ValueError(f"accepted decision needs an M1-accepted candidate ROR ID: {rid!r}")
         elif rid is not None:
             raise ValueError("rejected decision must leave ror_id empty")
-        out[ref] = {"decision": decision, "ror_id": rid, "reviewer": row["reviewer"] or "",
-                    "reviewed_on": row["reviewed_on"], "reason": row["reason"] or ""}
+        out[ident] = {"decision": decision, "ror_id": rid, "reviewer": row["reviewer"].strip(),
+                    "reviewed_on": reviewed_on, "reason": row["reason"].strip()}
     return out
 
 
@@ -822,16 +988,17 @@ def match_universities(wiki: pd.DataFrame, candidates: pd.DataFrame, organizatio
         ref, status = parse_raw_ref(row["raw_ref"])
         if status != "valid":
             raise ValueError(f"wikipedia row {pos + 2}: raw_ref must be a file+locator object")
-        if ref in refs_seen:
-            raise ValueError(f"duplicate Wikipedia occurrence raw_ref {ref}")
-        refs_seen.add(ref)
-        parsed_refs.append(ref)
+        ident = occurrence_identity(row["raw_ref"])
+        if ident in refs_seen:
+            raise ValueError(f"duplicate Wikipedia occurrence {ident}")
+        refs_seen.add(ident)
+        parsed_refs.append((ref, ident))
     decisions_by_ref = _load_decisions(decisions, refs_seen, pool)
 
     matching_rows, audit_rows, cand_rows, rejected_rows, events = [], [], [], [], []
     wiki_meta: dict[str, dict] = {}
     fuzzy_tops: list[tuple[float, float]] = []
-    for row, ref in zip(wiki.to_dict("records"), parsed_refs):
+    for row, (ref, ident) in zip(wiki.to_dict("records"), parsed_refs):
         name = _raw_text(row["name"])
         norm = normalize_name(name)
         auto = _auto_match(name, norm, by_norm, entries, pool, fuzzy_threshold, fuzzy_margin)
@@ -839,7 +1006,7 @@ def match_universities(wiki: pd.DataFrame, candidates: pd.DataFrame, organizatio
             fuzzy_tops.append((auto["fuzzy_top"]["score"], auto["fuzzy_top"]["margin"]))
         final = dict(auto)
         review_decision = None
-        decision = decisions_by_ref.get(ref)
+        decision = decisions_by_ref.get(ident)
         if decision is not None:
             final.update({
                 "status": "accepted" if decision["decision"] == "accepted" else "rejected",

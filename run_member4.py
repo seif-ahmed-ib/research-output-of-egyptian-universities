@@ -111,6 +111,25 @@ def _config_matching(root: Path) -> dict:
             "fuzzy_margin": block.get("minimum_score_margin")}
 
 
+def _configured_protected(root: Path) -> tuple[str, ...]:
+    """Every path declared in config.yaml `paths`, plus config.yaml itself (fail closed)."""
+    path = root / "config.yaml"
+    if not path.exists():
+        raise SystemExit("config.yaml is required: it declares the protected official paths")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            config = yaml.safe_load(fh) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise SystemExit(f"cannot read config.yaml: {exc}")
+    paths = config.get("paths") if isinstance(config, dict) else None
+    if not isinstance(paths, dict) or not paths:
+        raise SystemExit("config.yaml has no paths block; refusing to write without protected paths")
+    values = [v for v in paths.values() if isinstance(v, str) and v.strip()]
+    if len(values) != len(paths):
+        raise SystemExit("config.yaml paths must all be non-blank strings")
+    return tuple(values) + ("config.yaml",)
+
+
 def _check_output_root(root: Path, output_root: Path, synthetic: bool, staging: bool) -> None:
     """Protect official roots.
 
@@ -121,6 +140,11 @@ def _check_output_root(root: Path, output_root: Path, synthetic: bool, staging: 
     """
     out = output_root.resolve()
     demo = (root / "demo").resolve()
+    if out != root.resolve():
+        protected = [(root / rel).resolve() for rel in _configured_protected(root)]
+        for loc in protected:
+            if out == loc or loc in out.parents or out in loc.parents:
+                raise SystemExit(f"output-root overlaps a protected official path: {loc}")
     if synthetic:
         if out != demo and demo not in out.parents:
             raise SystemExit("--synthetic-works requires --output-root inside demo/; refusing to touch official folders")
@@ -159,7 +183,8 @@ def _merge_rejects(path: Path, new: pd.DataFrame, sources_run: set[str]) -> pd.D
 def _guard(path: Path, root: Path, synthetic: bool) -> None:
     if synthetic:
         try:
-            guarded_output_path(path, synthetic=True, project_root=root, demo_root=root / "demo")
+            guarded_output_path(path, synthetic=True, project_root=root, demo_root=root / "demo",
+                                protected_extra=_configured_protected(root))
         except OutputGuardError as exc:
             raise SystemExit(f"output guard refused {path}: {exc}")
 

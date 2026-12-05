@@ -136,3 +136,20 @@ In `demo/member4/fixtures/openalex_works.csv`, `W001` occurs at locators `r1` an
 - **Remaining decisions:** §11 above (malformed DOI policy, threshold 90/margin 5, conflict quarantine, affiliation union with M2, `raw_date` form, needs_review entities).
 - **Known limitations:** §12 above. Compatibility with M2 is pending real samples. `config.yaml`, `src/logging_utils.py`, `src/scraping.py` and `src/raw_ref.py` are present in the repository and used by the runner.
 - **Callable signatures:** §4 above.
+
+## 14. V3 targeted corrections (PR #10)
+
+Scope: the six independent-review findings only. Interfaces, file names, schemas, the 14 work columns, the ten-column matching and eight-column cleaned-universities contracts are unchanged. Nothing was committed by the tool; the author commits from a normal terminal.
+
+| ID | Finding | Correction | Test | Affected code |
+|---|---|---|---|---|
+| A01 | Synthetic output could overwrite a custom reports folder declared in config.yaml | Guards use every path in config.yaml `paths` (plus config.yaml). Missing or unreadable config fails closed. Output roots that overlap or contain a protected path are refused | `test_a01_*`; probe: `paths.reports: demo/custom/reports` refused, sentinel unchanged | `run_member4.py` |
+| A02 | Ragged rows and blank or duplicate headers were silently renamed by pandas | CSV is read with the csv module. A blank leading record, blank or duplicate header, or a record whose width differs from the header is refused before any output. Refusal is tested at reader level; a CLI-level run on malformed input is not yet tested | `test_a02_strict_csv_intake`, `test_a02_malformed_input_refused_before_any_output` | `src/cleaning.py` `read_csv_text` |
+| A03 | Occurrence identity used the whole raw_ref JSON; copies could disagree silently | Identity is file + locator (`src.raw_ref.occurrence_key`). Identical copies collapse to one; incompatible copies are quarantined as a conflict. raw_ref `source_id` that contradicts the row is rejected. Wikipedia rows and decisions use the same identity | `test_a03_*` | `src/cleaning.py` |
+| A04 | Nested JSON accepted scalars, wrong containers, NaN and duplicate keys; numeric IDs were stringified | Strict JSON loader; per-field container check (lists for authorships, institutions, countries, topics; object for abstract_inverted_index). JSON null is missing; known empties are kept. Non-text source_id or raw_ref is rejected | `test_a04_*` | `src/cleaning.py` |
+| A05 | A DOI shared through a different source_id did not link two occurrences of one work | Occurrences are linked transitively by shared source_id or shared non-null DOI (missing DOIs never link). One survivor per group; the DOI is carried to the survivor when the group has exactly one; every affiliation stays in the handoff. Incompatible groups are quarantined | `test_a05_*`; order-invariant | `src/cleaning.py` `_link_dedup` |
+| A06 | Impossible dates and blank reviewer or reason were accepted in manual decisions | `reviewed_on` must be a real calendar date; reviewer and reason must be non-blank; checks run before any output | `test_a06_*` | `src/cleaning.py` `_load_decisions` |
+
+Verification (this copy): focused tests 61 passed; full suite 551 passed, 1 skipped (Windows drive-letter test); pyflakes clean on changed files. University replay run twice on the real inputs: 60 / 8 / 39 / 4, identical outputs, and identical to the committed official files. Synthetic demo replay: OpenAlex 9 = 4 + 5, Crossref 3 = 2 + 1. The committed demo evidence was regenerated from that replay.
+
+Note on Wikipedia provenance (§12): `data/raw/MANIFEST.csv` currently registers the ROR snapshot only. The Wikipedia snapshot used by the 111 occurrences is not in the manifest; M6 owns the registration and archiving of the legacy evidence.

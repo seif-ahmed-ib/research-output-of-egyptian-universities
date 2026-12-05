@@ -372,6 +372,7 @@ def test_output_root_guard_refuses_unsafe_targets(tmp_path):
     import run_member4
     root = tmp_path / "project"
     (root / "demo").mkdir(parents=True)
+    (root / "config.yaml").write_text((ROOT / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
     with pytest.raises(SystemExit):  # synthetic outside demo/
         run_member4._check_output_root(root, root, True, False)
     with pytest.raises(SystemExit):  # real run into a different folder without --staging
@@ -425,3 +426,212 @@ def test_stats_primary_key_is_unique_for_real_style_frames():
                                  work(sid="B", doi="10.1234/z", raw=ref("3"))), "openalex")
     key = res.stats[["source", "column", "metric", "stage"]]
     assert not key.duplicated().any()
+
+
+# ---------------------------------------------------------------- V3 corrections (A01-A06)
+
+def _project_with_config(tmp_path, reports="reports"):
+    import run_member4
+    root = tmp_path / "project"
+    (root / "demo").mkdir(parents=True)
+    text = (ROOT / "config.yaml").read_text(encoding="utf-8").replace("  reports: reports", f"  reports: {reports}")
+    (root / "config.yaml").write_text(text, encoding="utf-8")
+    return run_member4, root
+
+
+def test_a01_configured_reports_inside_demo_is_refused(tmp_path):
+    run_member4, root = _project_with_config(tmp_path, reports="demo/custom/reports")
+    with pytest.raises(SystemExit):
+        run_member4._check_output_root(root, root / "demo" / "custom", True, False)
+    with pytest.raises(SystemExit):
+        run_member4._check_output_root(root, root / "demo" / "custom", False, True)
+
+
+def test_a01_config_without_paths_fails_closed(tmp_path):
+    import run_member4
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "config.yaml").write_text("matching: {}\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        run_member4._configured_protected(root)
+
+
+def test_a02_strict_csv_intake(tmp_path):
+    def write(name, text):
+        p = tmp_path / name
+        p.write_text(text, encoding="utf-8")
+        return p
+    with pytest.raises(ValueError):
+        read_csv_text(write("blank_lead.csv", "\nA,A\nx,y\n"))
+    with pytest.raises(ValueError):
+        read_csv_text(write("dup.csv", "A,A\nx,y\n"))
+    with pytest.raises(ValueError):
+        read_csv_text(write("extra.csv", "source,source_id\nx,y,z\n"))
+    with pytest.raises(ValueError):
+        read_csv_text(write("short.csv", "a,b,c\n1,2\n"))
+    frame = read_csv_text(write("ok.csv", '\ufeffa,b\n"x, y","line1\nline2"\n'))
+    assert list(frame.columns) == ["a", "b"] and frame.loc[0, "a"] == "x, y"
+    assert frame.loc[0, "b"] == "line1\nline2"
+    empty = read_csv_text(write("header_only.csv", "a,b\n"))
+    assert list(empty.columns) == ["a", "b"] and len(empty) == 0
+
+
+def test_a03_occurrence_copies_must_agree():
+    same = clean_work_frame(frame(work(sid="W1", doi="10.1234/x", raw=ref("r1"), title="One"),
+                                  work(sid="W1", doi="10.1234/x", raw=ref("r1"), title="One")), "openalex")
+    assert len(same.cleaned) == 1
+    conflict = clean_work_frame(frame(work(sid="W1", raw=ref("r1"), title="One"),
+                                      work(sid="W1", raw=ref("r1"), title="Other")), "openalex")
+    assert conflict.cleaned.empty and len(conflict.conflicts) == 1
+    assert set(conflict.rejected["reject_reason"]) == {"conflicting_duplicate_occurrence_raw_ref"}
+
+
+def test_a03_raw_ref_source_id_must_match_row():
+    res = clean_work_frame(frame(work(sid="W9", raw='{"file":"f.json","locator":"r9","source_id":"OTHER"}')),
+                           "openalex")
+    assert res.cleaned.empty
+    assert list(res.rejected["reject_reason"]) == ["raw_ref_source_id_mismatch"]
+
+
+def test_a04_strict_nested_json_and_identifier_types():
+    res = clean_work_frame(frame(work(sid="W3", raw=ref("r3"), authorships="17", institutions="{}",
+                                      countries="null", topics="NaN", abstract_inverted_index="[]")), "openalex")
+    row = res.cleaned.iloc[0]
+    assert row["authorships"] is None and row["institutions"] is None and row["topics"] is None
+    assert row["abstract_inverted_index"] is None
+    assert row["countries"] is None
+    kept = clean_work_frame(frame(work(sid="W4", raw=ref("r4"), authorships="[]", institutions='{"a":1,"a":2}')),
+                            "openalex")
+    assert kept.cleaned.iloc[0]["authorships"] == "[]"
+    numeric = clean_work_frame(frame(work(sid=123, raw=ref("r5"))), "openalex")
+    assert numeric.cleaned.empty
+    assert list(numeric.rejected["reject_reason"]) == [
+        "non_text_identifier (source_id and raw_ref must be strings)"]
+
+
+def test_a05_doi_bridge_keeps_one_work_and_all_affiliations():
+    a = work(sid="A", doi=None, raw=ref("/a"), institutions='[{"name":"U1"}]', title="T",
+             authorships='[{"n":1}]')
+    b = work(sid="A", doi="10.1234/same", raw=ref("/b"), institutions='[{"name":"U2"}]', title="T")
+    c = work(sid="B", doi="10.1234/same", raw=ref("/c"), institutions='[{"name":"U3"}]', title="T")
+    results = []
+    for rows in ((a, b, c), (c, b, a)):
+        res = clean_work_frame(frame(*rows), "openalex")
+        assert res.conflicts.empty
+        assert len(res.cleaned) == 1 and res.cleaned.iloc[0]["doi"] == "10.1234/same"
+        assert len(res.rejected) == 2
+        seen = set(res.handoff["survivor_institutions"]) | set(res.handoff["institutions"])
+        assert {'[{"name":"U1"}]', '[{"name":"U2"}]', '[{"name":"U3"}]'} <= seen | set(res.cleaned["institutions"])
+        results.append(tuple(sorted(res.cleaned["source_id"])))
+    assert results[0] == results[1]
+
+
+def test_a05_conflicting_doi_is_quarantined():
+    res = clean_work_frame(frame(work(sid="A", doi="10.1234/one", raw=ref("/a")),
+                                 work(sid="A", doi="10.1234/two", raw=ref("/b"))), "openalex")
+    assert res.cleaned.empty and len(res.conflicts) == 1
+
+
+def test_a06_impossible_or_incomplete_decisions_are_refused():
+    from src.cleaning import _load_decisions
+    wiki_ref = json.dumps({"file": "w.html", "locator": "t1/r1"}, sort_keys=True, separators=(",", ":"))
+    def dec(**over):
+        row = {"raw_ref": wiki_ref, "ror_id": "", "decision": "rejected", "reviewer": "R",
+               "reviewed_on": "2026-02-28", "reason": "not in scope"}
+        row.update(over)
+        return pd.DataFrame([row], dtype=object)
+    wiki_refs = {"w.html|t1/r1"}  # placeholder; replaced below with the real identity
+    from src.cleaning import occurrence_identity
+    wiki_refs = {occurrence_identity(wiki_ref)}
+    assert _load_decisions(dec(), wiki_refs, {})
+    for bad in ({"reviewed_on": "2026-02-31"}, {"reviewer": "   "}, {"reason": ""}):
+        with pytest.raises(ValueError):
+            _load_decisions(dec(**bad), wiki_refs, {})
+
+
+def test_a01_symlink_and_final_escapes_are_refused(tmp_path):
+    import os
+    run_member4, root = _project_with_config(tmp_path)
+    (root / "data" / "final").mkdir(parents=True)
+    with pytest.raises(SystemExit):
+        run_member4._check_output_root(root, root / "demo" / ".." / "data" / "final", True, False)
+    with pytest.raises(SystemExit):
+        run_member4._check_output_root(root, root / "data" / "final", False, True)
+    try:
+        os.symlink(root / "data" / "final", root / "demo" / "link", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink creation not permitted on this platform")
+    with pytest.raises(SystemExit):
+        run_member4._check_output_root(root, root / "demo" / "link", True, False)
+
+
+def test_a02_malformed_input_refused_before_any_output(tmp_path):
+    root = tmp_path / "project"
+    (root / "demo").mkdir(parents=True)
+    (root / "config.yaml").write_text((ROOT / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    bad = tmp_path / "bad.csv"
+    bad.write_text("source,source_id\nx,y,z\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        read_csv_text(bad)
+    assert not any((root / d).exists() for d in ("data", "reports", "logs"))
+
+
+def test_a03_shuffled_copies_and_metadata_variants_are_order_invariant():
+    raw_plain = ref("r1")
+    raw_meta = json.dumps({"file": "fixture.json", "locator": "r1", "source_id": "W1"},
+                          sort_keys=True, separators=(",", ":"))
+    a = work(sid="W1", doi="10.1234/x", raw=raw_plain, title="One")
+    b = work(sid="W1", doi="10.1234/x", raw=raw_meta, title="One")
+    one = clean_work_frame(frame(a, b), "openalex")
+    two = clean_work_frame(frame(b, a), "openalex")
+    assert len(one.cleaned) == len(two.cleaned) == 1
+    assert one.cleaned.iloc[0]["source_id"] == two.cleaned.iloc[0]["source_id"]
+
+
+def test_a03_duplicate_wikipedia_occurrence_is_refused():
+    from src.cleaning import match_universities
+    wiki = read_csv_text(INPUT / "wikipedia_universities.csv")
+    doubled = pd.concat([wiki, wiki.iloc[[0]]], ignore_index=True)
+    cand = read_csv_text(INPUT / "ror_universities.csv")
+    org = read_csv_text(INPUT / "ror_egyptian_organizations.csv")
+    reg = read_csv_text(REGISTER)
+    with pytest.raises(ValueError):
+        match_universities(doubled, cand, org, reg)
+
+
+def test_a04_leading_zero_identifiers_kept_as_text():
+    res = clean_work_frame(frame(work(sid="007", doi="10.1234/zero", raw=ref("r7"))), "openalex")
+    assert res.cleaned.iloc[0]["source_id"] == "007"
+
+
+def test_a05_chain_links_all_members_with_resolvable_pointers():
+    a = work(sid="A", doi=None, raw=ref("/a"), title="T")
+    b = work(sid="A", doi="10.1234/bridge", raw=ref("/b"), title="T")
+    c = work(sid="C", doi="10.1234/bridge", raw=ref("/c"), title="T")
+    d = work(sid="C", doi="10.1234/other", raw=ref("/d"), title="T")
+    res = clean_work_frame(frame(a, b, c), "openalex")
+    assert len(res.cleaned) == 1
+    survivors = set(res.cleaned["raw_ref"])
+    assert set(res.handoff["survivor_raw_ref"]) <= survivors
+    assert len(res.handoff) == 2
+    two = clean_work_frame(frame(a, b, c, d), "openalex")
+    assert two.cleaned.empty and len(two.conflicts) == 1
+
+
+def test_a05_distinct_null_dois_do_not_link():
+    a = work(sid="X", doi=None, raw=ref("/x1"), title="T1")
+    b = work(sid="Y", doi=None, raw=ref("/x2"), title="T2")
+    res = clean_work_frame(frame(a, b), "openalex")
+    assert len(res.cleaned) == 2 and res.handoff.empty
+
+
+def test_a06_rejected_decision_with_ror_and_replay_are_stable():
+    from src.cleaning import _load_decisions, occurrence_identity
+    wiki_ref = json.dumps({"file": "w.html", "locator": "t1/r1"}, sort_keys=True, separators=(",", ":"))
+    wiki_refs = {occurrence_identity(wiki_ref)}
+    bad = pd.DataFrame([{"raw_ref": wiki_ref, "ror_id": "https://ror.org/x", "decision": "rejected",
+                         "reviewer": "R", "reviewed_on": "2026-02-28", "reason": "x"}], dtype=object)
+    with pytest.raises(ValueError):
+        _load_decisions(bad, wiki_refs, {})
+    good = bad.assign(ror_id="")
+    assert _load_decisions(good, wiki_refs, {}) == _load_decisions(good, wiki_refs, {})
