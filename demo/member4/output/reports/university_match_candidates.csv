@@ -1,4 +1,4 @@
-raw_ref,name,rank,ror_id,candidate_name,matched_text,matched_via,similarity,pool_status,in_m1_candidate_list
+﻿raw_ref,name,rank,ror_id,candidate_name,matched_text,matched_via,similarity,pool_status,in_m1_candidate_list
 "{""file"":""data/raw/wikipedia/list_of_universities_in_egypt__20261201T183447Z.html"",""locator"":""table1/row6""}",Banha University,1,https://ror.org/03tn5ee41,Benha University,Benha University,official,93.75,accepted,True
 "{""file"":""data/raw/wikipedia/list_of_universities_in_egypt__20261201T183447Z.html"",""locator"":""table1/row6""}",Banha University,2,https://ror.org/016jp5b92,Tanta University,Tanta University,official,87.5,accepted,True
 "{""file"":""data/raw/wikipedia/list_of_universities_in_egypt__20261201T183447Z.html"",""locator"":""table1/row6""}",Banha University,3,https://ror.org/05s29c959,Nahda University,Nahda University,official,87.5,accepted,True

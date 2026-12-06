@@ -1,4 +1,4 @@
-source,column,metric,stage,value,denominator
+﻿source,column,metric,stage,value,denominator
 wikipedia,name,missing_count,before,0.0,111.0
 wikipedia,name,missing_pct,before,0.0,111.0
 wikipedia,founding_year,missing_count,before,2.0,111.0

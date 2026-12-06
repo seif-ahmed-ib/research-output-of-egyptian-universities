@@ -1,4 +1,4 @@
-change_id,step_index,source,source_id,raw_ref,step,column,before_value,after_value,reason,survivor_source_id,survivor_raw_ref
+﻿change_id,step_index,source,source_id,raw_ref,step,column,before_value,after_value,reason,survivor_source_id,survivor_raw_ref
 M4-0000001,2,wikipedia,,"{""file"":""data/raw/wikipedia/list_of_universities_in_egypt__20261201T183447Z.html"",""locator"":""table1/row1""}",university_matching,ror_id,,"""https://ror.org/00cb9w016""",accepted exact match,,
 M4-0000002,2,wikipedia,,"{""file"":""data/raw/wikipedia/list_of_universities_in_egypt__20261201T183447Z.html"",""locator"":""table1/row2""}",university_matching,ror_id,,"""https://ror.org/05fnp1145""",accepted exact match,,
 M4-0000003,2,wikipedia,,"{""file"":""data/raw/wikipedia/list_of_universities_in_egypt__20261201T183447Z.html"",""locator"":""table1/row3""}",university_matching,ror_id,,"""https://ror.org/00mzz1w90""",accepted exact match,,

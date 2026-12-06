@@ -1,5 +1,5 @@
 {
-  "generated_utc": "2026-12-04T22:14:34Z",
+  "generated_utc": "2026-12-06T15:06:26Z",
   "provenance": "SYNTHETIC works fixtures (not research data); real ROR/Wikipedia inputs",
   "options": {
     "only": "all",
@@ -9,12 +9,12 @@
     "synthetic_works": true
   },
   "inputs_sha256": {
-    "data/interim/wikipedia_universities.csv": "11473a050ea423cac2650feca3804d7f24b172cd80b9de06cfe5615f905eca27",
-    "data/interim/ror_universities.csv": "59525feefee3e6e1488c8c7fd32d58a645b3c5c8e4a024145934e633586dd96b",
-    "data/interim/ror_egyptian_organizations.csv": "189b0d593cf25739b3563b486697ed7221a22549e3c40dea8269c52fc8ebe3a3",
-    "reports/ror_university_review_round21.csv": "bb2b8a28793c4422e6112fa478c3cbcd38eb14f7cadb575868e8045d3843e5b3",
-    "demo/member4/fixtures/openalex_works.csv": "4a5a1c0c62e910f7c3fe03305399df130edcb9225865ba17023a09d711ad2ab2",
-    "demo/member4/fixtures/crossref_works.csv": "f98ffe15dfbe204b74c5dac3dabdf038c6be91b962e6652ebb981044117d08db"
+    "data/interim/wikipedia_universities.csv": "b5e7a869bcecace79ddb1a19922239965fb3a952537e4ae739db0eea4a4e655e",
+    "data/interim/ror_universities.csv": "e1581539f9a202f2b5b64865522216086d22ab4f5cb204566472e689df21ccda",
+    "data/interim/ror_egyptian_organizations.csv": "e871ec3253593a4b84753dc887f883d1d1e3e4fa8dffa42e088cab8bae4904b0",
+    "reports/ror_university_review_round21.csv": "6f6aec7a0c6eb1a69eeb9053e9eba2370f80a27dbf0fada89e1ba98a4575d058",
+    "demo/member4/fixtures/openalex_works.csv": "011f9881bef2529bcadf76896d9a9f5731993fea247f81a31b1567d17d61324e",
+    "demo/member4/fixtures/crossref_works.csv": "2464d468839cb9491e9205a525aeb4aa25263da2740bbb5db2927faa815d4492"
   },
   "university_status_counts": {
     "accepted": 60,
@@ -35,24 +35,24 @@
     }
   },
   "outputs": [
-    "data/interim/cleaned_crossref_works.csv",
-    "data/interim/cleaned_openalex_works.csv",
-    "data/interim/cleaned_universities.csv",
-    "data/interim/university_matching.csv",
-    "data/interim/university_matching_audit.csv",
-    "data/rejected/rejected_universities.csv",
-    "data/rejected/rejected_works.csv",
-    "reports/cleaning_changelog.csv",
-    "reports/cleaning_stats.csv",
-    "reports/crossref_duplicate_affiliation_handoff.csv",
-    "reports/openalex_duplicate_affiliation_handoff.csv",
-    "reports/row_change_log.csv",
-    "reports/university_consolidation_conflicts.csv",
-    "reports/university_fuzzy_sensitivity.csv",
-    "reports/university_match_candidates.csv",
-    "reports/university_matching_review_queue.csv",
-    "reports/university_matching_summary.md",
-    "reports/works_dedup_conflicts.csv",
+    "data\\interim\\cleaned_crossref_works.csv",
+    "data\\interim\\cleaned_openalex_works.csv",
+    "data\\interim\\cleaned_universities.csv",
+    "data\\interim\\university_matching.csv",
+    "data\\interim\\university_matching_audit.csv",
+    "data\\rejected\\rejected_universities.csv",
+    "data\\rejected\\rejected_works.csv",
+    "reports\\cleaning_changelog.csv",
+    "reports\\cleaning_stats.csv",
+    "reports\\crossref_duplicate_affiliation_handoff.csv",
+    "reports\\openalex_duplicate_affiliation_handoff.csv",
+    "reports\\row_change_log.csv",
+    "reports\\university_consolidation_conflicts.csv",
+    "reports\\university_fuzzy_sensitivity.csv",
+    "reports\\university_match_candidates.csv",
+    "reports\\university_matching_review_queue.csv",
+    "reports\\university_matching_summary.md",
+    "reports\\works_dedup_conflicts.csv",
     "reports/member4_run_summary.json"
   ]
 }
