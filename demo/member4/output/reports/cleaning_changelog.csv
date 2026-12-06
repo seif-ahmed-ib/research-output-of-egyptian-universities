@@ -1,0 +1,10 @@
+﻿step,column,rule,rows_affected,before_example,after_example
+university_matching,ror_id,accepted exact match,52,,"""https://ror.org/00cb9w016"""
+university_matching,ror_id,accepted alias match,5,,"""https://ror.org/01jaj8n65"""
+university_matching,__record__,rejected: excluded_by_m1_scope,4,"""{\""file\"":\""data/raw/wikipedia/list_of_universities_in_egypt__20261201T183447Z.html\"",\""locator\"":\""table1/row16\""}""",
+university_matching,ror_id,accepted normalized_exact match,3,,"""https://ror.org/03jvx9v69"""
+doi,doi,"normalized DOI: removed URL/prefix/outer whitespace, lowercased",1,"""https://doi.org/10.5555/ABC""","""10.5555/abc"""
+doi,doi,malformed DOI set to null; original value kept in before_value,1,"""10.5555/bad doi""",
+json,authorships,invalid JSON set to null,1,"""{broken""",
+citation,citation_count,citation_count must be a non-negative integer; set to null,1,"""2.5""",
+dedup_source_id,__record__,duplicate_source_id,1,"""{\""file\"":\""demo/member4/fixtures/SYNTHETIC_fixture.json\"",\""locator\"":\""r2\""}""","""{\""file\"":\""demo/member4/fixtures/SYNTHETIC_fixture.json\"",\""locator\"":\""r1\""}"""

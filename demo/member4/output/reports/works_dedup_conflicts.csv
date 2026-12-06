@@ -1,0 +1,2 @@
+﻿source,group_key,conflict_type,raw_refs,values,decision_status
+openalex,doi=10.5555/zz,different_title_for_same_doi,"[""{\""file\"":\""demo/member4/fixtures/SYNTHETIC_fixture.json\"",\""locator\"":\""r6\""}"",""{\""file\"":\""demo/member4/fixtures/SYNTHETIC_fixture.json\"",\""locator\"":\""r7\""}""]","[""10.5555/zz""]",pending_team_decision; all occurrences quarantined in rejected

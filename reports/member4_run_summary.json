@@ -1,0 +1,39 @@
+{
+  "generated_utc": "2026-12-04T22:39:09Z",
+  "provenance": "real inputs supplied to this run",
+  "options": {
+    "only": "all",
+    "invalid_doi_action": "null",
+    "fuzzy_threshold": 90,
+    "fuzzy_margin": 5,
+    "synthetic_works": false
+  },
+  "inputs_sha256": {
+    "data/interim/wikipedia_universities.csv": "11473a050ea423cac2650feca3804d7f24b172cd80b9de06cfe5615f905eca27",
+    "data/interim/ror_universities.csv": "59525feefee3e6e1488c8c7fd32d58a645b3c5c8e4a024145934e633586dd96b",
+    "data/interim/ror_egyptian_organizations.csv": "189b0d593cf25739b3563b486697ed7221a22549e3c40dea8269c52fc8ebe3a3",
+    "reports/ror_university_review_round21.csv": "bb2b8a28793c4422e6112fa478c3cbcd38eb14f7cadb575868e8045d3843e5b3"
+  },
+  "university_status_counts": {
+    "accepted": 60,
+    "ambiguous": 8,
+    "unmatched": 39,
+    "rejected": 4
+  },
+  "works": {},
+  "outputs": [
+    "data/interim/cleaned_universities.csv",
+    "data/interim/university_matching.csv",
+    "data/interim/university_matching_audit.csv",
+    "data/rejected/rejected_universities.csv",
+    "reports/cleaning_changelog.csv",
+    "reports/cleaning_stats.csv",
+    "reports/row_change_log.csv",
+    "reports/university_consolidation_conflicts.csv",
+    "reports/university_fuzzy_sensitivity.csv",
+    "reports/university_match_candidates.csv",
+    "reports/university_matching_review_queue.csv",
+    "reports/university_matching_summary.md",
+    "reports/member4_run_summary.json"
+  ]
+}
