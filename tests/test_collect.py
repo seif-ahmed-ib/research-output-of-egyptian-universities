@@ -231,7 +231,12 @@ def test_snapshot_saves_exact_bytes_hash_and_manifest(tmp_path):
     assert "api_key" not in saved.loc[0, "source_url"]
 
 
-def test_full_page_manifest_count_and_bounded_offline_selection(tmp_path):
+@pytest.mark.parametrize(
+    "invalid_flag",
+    [None, ("work", 1), ("work", 0), ("lookup", 1), ("lookup", 0),
+     ("work", None), ("lookup", "false"), ("work", "missing")],
+)
+def test_full_page_manifest_count_and_bounded_offline_selection(tmp_path, invalid_flag):
     root = tmp_path / "pilot"
     raw_dir = root / "data" / "raw" / "openalex"
     raw_dir.mkdir(parents=True)
@@ -251,28 +256,61 @@ def test_full_page_manifest_count_and_bounded_offline_selection(tmp_path):
     assert pd.read_csv(manifest).loc[0, "rows"] == 5
     assert len(extracted) == 2
     assert [json.loads(value)["locator"] for value in extracted["raw_ref"]] == ["/results/0", "/results/1"]
-    (raw_dir / "lookup.json").write_text('{"results":[],"meta":{}}', encoding="utf-8")
+    lookup = collect.save_page_snapshot(
+        _page(b'{"results":[],"meta":{}}', []), raw_dir / "lookup.json",
+        project_root=root, manifest_path=manifest,
+    )
     selection = root / "data" / "raw" / "selection.json"
-    selection.write_text(json.dumps({
-        "version": 2,
-        "files": [{
-            "file": evidence.file, "source": "openalex", "stream": "openalex_works",
-            "sha256": evidence.sha256, "pulled": 5, "selected_indexes": [0, 1],
-            "extract": True, "envelope": "openalex_list",
-        }],
-    }), encoding="utf-8")
+    work_entry = {
+        "file": evidence.file, "source": "openalex", "stream": "openalex_works",
+        "sha256": evidence.sha256, "pulled": 5, "selected_indexes": [0, 1],
+        "extract": True, "envelope": "openalex_list",
+    }
+    lookup_entry = {
+        "file": lookup.file, "source": "openalex", "stream": "ror_lookup",
+        "sha256": lookup.sha256, "pulled": 0, "selected_indexes": [],
+        "extract": False, "envelope": "openalex_list",
+    }
+    inventory = {"version": 2, "files": [work_entry, lookup_entry]}
+    if invalid_flag is not None:
+        entry = {"work": work_entry, "lookup": lookup_entry}[invalid_flag[0]]
+        if invalid_flag[1] == "missing":
+            del entry["extract"]
+        else:
+            entry["extract"] = invalid_flag[1]
+    selection.write_text(json.dumps(inventory), encoding="utf-8")
     output = root / "replayed.csv"
-    completed = subprocess.run([
+    command = [
         sys.executable, "-B", "-m", "src.collect",
         "--source", "openalex", "--selection-metadata", str(selection),
         "--manifest", str(manifest), "--stream", "openalex_works",
-        "--output", str(output), "--project-root", str(root),
-    ], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, check=False)
+        "--output", str(output), "--project-root", str(root), "--overwrite",
+    ]
+    options = {"cwd": Path(__file__).resolve().parents[1], "capture_output": True, "text": True}
+    if invalid_flag is not None:
+        output.write_bytes(expected.read_bytes())
+        completed = subprocess.run(command, **options)
+        assert completed.returncode != 0
+        assert "extract flag must be a JSON Boolean" in completed.stderr
+        assert output.read_bytes() == expected.read_bytes()
+        output.unlink()
+        completed = subprocess.run(command, **options)
+        assert completed.returncode != 0
+        assert "extract flag must be a JSON Boolean" in completed.stderr
+        assert not output.exists()
+        return
+    completed = subprocess.run(command, **options)
     assert completed.returncode == 0, completed.stderr
     replayed = pd.read_csv(output)
     assert len(replayed) == 2
     assert [json.loads(value)["locator"] for value in replayed["raw_ref"]] == ["/results/0", "/results/1"]
     assert output.read_bytes() == expected.read_bytes()
+    work_entry["selected_indexes"] = []
+    selection.write_text(json.dumps(inventory), encoding="utf-8")
+    completed = subprocess.run(command, **options)
+    assert completed.returncode == 0, completed.stderr
+    assert list(pd.read_csv(output).columns) == list(collect.EXTRACT_COLUMNS)
+    assert pd.read_csv(output).empty
 
 
 @pytest.mark.parametrize(

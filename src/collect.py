@@ -537,7 +537,10 @@ def load_selection_inventory(
         canonical = canonical_project_path(file_name, root, "data/raw")
         if canonical != file_name:
             raise ValueError("Selection inventory path is not canonical")
-        combination = (item.get("source"), item.get("stream"), item.get("extract"), item.get("envelope"))
+        extract = item.get("extract")
+        if type(extract) is not bool:
+            raise ValueError("Selection inventory extract flag must be a JSON Boolean")
+        combination = (item.get("source"), item.get("stream"), extract, item.get("envelope"))
         if combination not in INVENTORY_COMBINATIONS:
             raise ValueError("Selection inventory source/stream/extract/envelope combination is invalid")
         indexes = item.get("selected_indexes")

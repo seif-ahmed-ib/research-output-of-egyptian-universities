@@ -6,7 +6,7 @@ Baseline before R2 corrections: `402be2c`
 
 Owner: Member 2
 
-Status: the two R3 residual findings (A04 retained coordinates and A06 strict replay/accounting) are implemented and verified offline; Gate B remains open until M6 approves the tiny live scope and local credentials are available.
+Status: the R4 leader patch addresses the two remaining A06 cases and passed offline implementation verification. Independent review and Gate B approval remain pending. No real pilot was run.
 
 Correction candidate: same `feature/member2-api` branch; final R3 commit SHA is recorded after commit/push. No live API request was made during R3 correction.
 
@@ -74,7 +74,7 @@ Expected teaching fixture cardinality: 3 OpenAlex + 3 Crossref cleaned rows, one
 .venv\Scripts\python.exe -m src.collect --source crossref --input PATH_TO_SAVED_PAGES --output OUTPUT.csv --project-root PILOT_ROOT
 ```
 
-Exact pilot replay uses the versioned inventory and manifest instead of a directory glob. Validation of every selected path, hash, manifest row and index finishes before the output is published:
+Exact pilot replay uses the versioned inventory and manifest instead of a directory glob. Validation of each entry finishes before filtering or publishing, including the requirement that the extract flag be a JSON Boolean:
 
 ```cmd
 .venv\Scripts\python.exe -m src.collect --source openalex --selection-metadata PILOT_ROOT\data\raw\selection.json --manifest PILOT_ROOT\data\raw\MANIFEST.csv --stream openalex_works --output PILOT_ROOT\data\interim\openalex_works.csv --project-root PILOT_ROOT
@@ -104,7 +104,7 @@ Proposed tiny exploration: Cairo University (`https://ror.org/03q21mh05`) and Th
 
 Each run is isolated under `demo/member2/pilot_runs/<UTC_RUN_ID>/` and contains its own raw pages, six-column manifest, `selection.json`, extracts, ROR→OpenAlex mapping (including unmatched/ambiguous rows), and sanitized JSON evidence report.
 
-Tiny mode deliberately uses OpenAlex pages of two records and Crossref affiliation pages of at most two records. The report separates pulled/selected/nonselected records, streams, pages, lookup hits/misses, retries/attempts and completion status.
+Tiny mode deliberately uses OpenAlex pages of two records and Crossref affiliation pages of at most two records. The report separates pulled/selected/nonselected records, streams, pages, lookup hits/misses, retries/attempts and completion status. A cap with continuation or an unknown end of coverage gives partial status and a stream/query reason in the coverage_limits array. A terminal page can complete a bounded sample with nonselected records, and failure retains failed status.
 
 Do not pass `--approved-bounded-pilot` until M6 approves the wider 3–5 university, two-year scope, Crossref request cap, storage, and quota. Even in approved mode the tool caps ROR IDs at five and selected OpenAlex records at 1,000 total.
 
@@ -155,9 +155,10 @@ For a real run, M4 cleaned works and duplicate lineage/payload evidence must be 
 
 ## Offline acceptance evidence
 
-- Focused Member 2 suite: `123 passed`.
-- Full repository suite: `610 passed, 4 skipped`; all skips are Windows symlink privilege limitations, not claimed passes.
-- Demo replay: two disposable roots, 10 files each, identical relative paths and SHA256 (`DIFF=0`).
+- R4 targeted regression: `12 passed`, including actual CLI replay sentinel and mock pilot coverage cases.
+- R4 focused Member 2 suite: `134 passed`.
+- R4 full repository suite: `621 passed, 4 skipped`; all skips are Windows symlink privilege limitations.
+- R4 disposable demo replay: all 10 artifacts match the committed copies after line-ending normalization.
 - Synthetic cardinality remains 3 OA + 3 CR → 5 works, 6 logical mapping keys, 1 unmatched affiliation.
 - `python -m pip check` and `git diff --check` are required again immediately before commit.
 

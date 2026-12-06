@@ -6,7 +6,7 @@ import json
 import pytest
 
 from scripts.member2 import pilot
-from src import api
+from src import api, collect
 
 CAIRO = "https://ror.org/03q21mh05"
 AUC = "https://ror.org/0176yqn58"
@@ -272,3 +272,69 @@ def test_extract_failure_accounting(tmp_path, monkeypatch):
     assert (stream["rejected"], stream["unprocessed"], stream["accounting_complete"]) == (0, 2, 1)
     assert any(item["stream"] == "openalex_works" for item in selection["files"])
     assert "data/raw/openalex/oa_works_001_2024/page_0001.json" in manifest
+
+@pytest.mark.parametrize(
+    ("meta", "status", "reason"),
+    [
+        ({"next_cursor": None}, "complete", None),
+        ({"next_cursor": "page2"}, "partial", "collection_cap_with_continuation"),
+        ({}, "partial", "missing_continuation_indicator"),
+    ],
+)
+def test_bounded_pilot_distinguishes_selection_from_coverage(tmp_path, monkeypatch, meta, status, reason):
+    monkeypatch.setenv("OPENALEX_API_KEY", "dummy")
+    monkeypatch.setenv("CONTACT_EMAIL", "member@example.org")
+    session = _Session(
+        _Response({"meta": {"next_cursor": None}, "results": [{"id": "I1"}]}),
+        _Response({"meta": meta, "results": [{"id": f"W{i}"} for i in range(5)]}),
+    )
+    root = pilot.run_pilot(
+        ror_ids=[CAIRO], years=[2024], limit=2, approved_bounded_pilot=True,
+        work_types=[], config_path=_config(tmp_path), output_base=tmp_path / "runs",
+        session=session, run_id="coverage", cr_independent_limit=0, cr_lookup_limit=0,
+    )
+    report = json.loads((root / "reports/pilot_report.json").read_text(encoding="utf-8"))
+    assert report["status"] == status
+    assert report["failure"] is None
+    expected = [] if reason is None else [
+        {"stream": "openalex_works", "query_id": "oa_works_001_2024", "reason": reason}
+    ]
+    assert report["coverage_limits"] == expected
+    counts = report["streams"]["openalex_works"]
+    assert [counts[k] for k in ("pulled", "selected", "nonselected", "extracted", "rejected", "unprocessed")] == [5, 2, 3, 2, 0, 0]
+    assert session.calls == report["http_attempts_used"] == 2
+    raw = root / "data/raw"
+    paths, selections = collect.load_selection_inventory(
+        raw / "selection.json", raw / "MANIFEST.csv", project_root=root, source="openalex"
+    )
+    replayed = collect.extract_snapshot_files(paths, source="openalex", project_root=root, selections=selections)
+    assert len(replayed) == 2
+    output = tmp_path / "replayed.csv"
+    collect.write_extract_csv(replayed, output)
+    assert output.read_bytes() == (root / "data/interim/openalex_works.csv").read_bytes()
+
+
+def test_coverage_retains_earlier_caps_across_queries_and_streams(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENALEX_API_KEY", "dummy")
+    monkeypatch.setenv("CONTACT_EMAIL", "member@example.org")
+    session = _Session(
+        _Response({"meta": {"next_cursor": None}, "results": [{"id": "I1", "display_name": "Cairo"}]}),
+        _Response({"meta": {"next_cursor": "oa2"}, "results": [{"id": "W1"}, {"id": "W2"}]}),
+        _Response({"message": {"items": [{"DOI": "10.1234/a"}, {"DOI": "10.1234/b"}], "next-cursor": "cr2"}}),
+        _Response({"meta": {"next_cursor": None}, "results": [{"id": "I2"}]}),
+        _Response({"meta": {"next_cursor": None}, "results": [{"id": f"W{i}"} for i in range(3, 6)]}),
+    )
+    root = pilot.run_pilot(
+        ror_ids=[CAIRO, AUC], years=[2024], limit=5, approved_bounded_pilot=False,
+        work_types=[], config_path=_config(tmp_path), output_base=tmp_path / "runs",
+        session=session, run_id="multiple", cr_independent_limit=2, cr_lookup_limit=0, max_pages=1,
+    )
+    report = json.loads((root / "reports/pilot_report.json").read_text(encoding="utf-8"))
+    assert report["status"] == "partial"
+    assert report["coverage_limits"] == [
+        {"stream": "openalex_works", "query_id": "oa_works_001_2024", "reason": "collection_cap_with_continuation"},
+        {"stream": "crossref_independent", "query_id": "cr_affiliation_001_2024", "reason": "collection_cap_with_continuation"},
+    ]
+    assert report["streams"]["openalex_works"]["selected"] == 5
+    assert report["streams"]["crossref_independent"]["selected"] == 2
+    assert session.calls == report["http_attempts_used"] == 5

@@ -239,6 +239,7 @@ def run_pilot(
         "ror_lookup": {"pulled": 0, "matched": 0, "missing": 0, "ambiguous": 0, "pages": 0},
     }
     budgeted = BudgetedSession(session or requests.Session(), max_http_attempts)
+    coverage_limits: list[dict[str, str]] = []
     status = "complete"
     failure: dict[str, str] | None = None
     current_stream = "ror_lookup"
@@ -319,6 +320,16 @@ def run_pilot(
                     streams["openalex_works"]["pulled"] += len(work_page.items)
                     streams["openalex_works"]["selected"] += len(work_page.selected_indexes or ())
                     streams["openalex_works"]["pages"] += 1
+                    if work_page.truncated:
+                        coverage_limits.append({
+                            "stream": current_stream, "query_id": work_page.query_id,
+                            "reason": "collection_cap_with_continuation",
+                        })
+                    elif "next_cursor" not in work_page.response.data["meta"]:
+                        coverage_limits.append({
+                            "stream": current_stream, "query_id": work_page.query_id,
+                            "reason": "missing_continuation_indicator",
+                        })
 
                 remaining_cr = cr_independent_limit - streams["crossref_independent"]["selected"]
                 affiliation_name = institution.get("display_name")
@@ -349,8 +360,21 @@ def run_pilot(
                         streams["crossref_independent"]["pulled"] += len(cr_page.items)
                         streams["crossref_independent"]["selected"] += len(cr_page.selected_indexes or ())
                         streams["crossref_independent"]["pages"] += 1
+                        if cr_page.truncated:
+                            coverage_limits.append({
+                                "stream": current_stream, "query_id": cr_page.query_id,
+                                "reason": "collection_cap_with_continuation",
+                            })
+                        elif (
+                            len(cr_page.items) >= min(2, remaining_cr)
+                            and "next-cursor" not in cr_page.response.data["message"]
+                        ):
+                            coverage_limits.append({
+                                "stream": current_stream, "query_id": cr_page.query_id,
+                                "reason": "missing_continuation_indicator",
+                            })
 
-        if streams["openalex_works"]["selected"] < limit:
+        if coverage_limits or streams["openalex_works"]["selected"] < limit:
             status = "partial"
         current_stream = "openalex_works"
         current_stage = "extraction"
@@ -446,6 +470,7 @@ def run_pilot(
             )
         report = {
             "dataset_mode": "pilot", "run_id": actual_run_id, "status": status, "failure": failure,
+            "coverage_limits": coverage_limits,
             "scope": {
                 "ror_ids": list(ror_ids), "years": list(years), "work_types": list(work_types),
                 "openalex_selected_total_cap": limit,
