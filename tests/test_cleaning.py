@@ -459,7 +459,7 @@ def test_a01_config_without_paths_fails_closed(tmp_path):
 def test_a02_strict_csv_intake(tmp_path):
     def write(name, text):
         p = tmp_path / name
-        p.write_text(text, encoding="utf-8")
+        p.write_text(text, encoding="utf-8", newline="")
         return p
     with pytest.raises(ValueError):
         read_csv_text(write("blank_lead.csv", "\nA,A\nx,y\n"))
