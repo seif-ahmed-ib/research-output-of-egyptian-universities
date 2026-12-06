@@ -242,6 +242,29 @@ def _choose_field(
     return None, None
 
 
+def _affiliation_locator(source: str, item: Mapping[str, Any]) -> str | None:
+    """Return a source-native JSON Pointer relative to one raw work record."""
+
+    explicit = _string_or_none(item.get("affiliation_locator"))
+    if source == "openalex":
+        locator = explicit
+        if locator is None:
+            author_index = item.get("author_index")
+            institution_index = item.get("institution_index")
+            if isinstance(author_index, int) and not isinstance(author_index, bool) and isinstance(institution_index, int) and not isinstance(institution_index, bool):
+                locator = f"/authorships/{author_index}/institutions/{institution_index}"
+        return locator if locator and re.fullmatch(r"/authorships/[0-9]+/institutions/[0-9]+", locator) else None
+    if source == "crossref":
+        locator = explicit
+        if locator is None:
+            author_index = item.get("author_index")
+            affiliation_index = item.get("affiliation_index")
+            if isinstance(author_index, int) and not isinstance(author_index, bool) and isinstance(affiliation_index, int) and not isinstance(affiliation_index, bool):
+                locator = f"/author/{author_index}/affiliation/{affiliation_index}"
+        return locator if locator and re.fullmatch(r"/author/[0-9]+/affiliation/[0-9]+", locator) else None
+    return None
+
+
 def _tagged_json_items(row: dict[str, Any] | None, field: str) -> list[Any]:
     if row is None or _missing(row.get(field)):
         return []
@@ -261,13 +284,9 @@ def _tagged_json_items(row: dict[str, Any] | None, field: str) -> list[Any]:
             tagged.setdefault("source_id", str(row["source_id"]))
             tagged.setdefault("contributor_raw_ref", contributor_ref)
             if field == "institutions":
-                author_index = tagged.get("author_index")
-                local_index = tagged.get("institution_index", tagged.get("affiliation_index", position))
-                tagged.setdefault(
-                    "affiliation_locator",
-                    f"/authorships/{author_index}/affiliations/{local_index}"
-                    if isinstance(author_index, int) else f"/institutions/{position}",
-                )
+                locator = _affiliation_locator(str(row["source"]), tagged)
+                if locator is not None:
+                    tagged["affiliation_locator"] = locator
             output.append(tagged)
         else:
             output.append({"source": str(row["source"]), "source_id": str(row["source_id"]), "value": item})
@@ -642,22 +661,8 @@ def apply_duplicate_lineage(
                 if not isinstance(item, dict):
                     raise ValueError("Duplicate institution payload items must be JSON objects")
                 tagged = dict(item)
-                explicit = _string_or_none(tagged.get("affiliation_locator"))
-                if source == "openalex":
-                    locator = explicit or (
-                        f"/authorships/{tagged.get('author_index')}/institutions/{tagged.get('institution_index')}"
-                        if isinstance(tagged.get("author_index"), int) and isinstance(tagged.get("institution_index"), int)
-                        else None
-                    )
-                    valid_locator = locator is not None and re.fullmatch(r"/authorships/[0-9]+/institutions/[0-9]+", locator)
-                else:
-                    locator = explicit or (
-                        f"/author/{tagged.get('author_index')}/affiliation/{tagged.get('affiliation_index')}"
-                        if isinstance(tagged.get("author_index"), int) and isinstance(tagged.get("affiliation_index"), int)
-                        else None
-                    )
-                    valid_locator = locator is not None and re.fullmatch(r"/author/[0-9]+/affiliation/[0-9]+", locator)
-                if not valid_locator:
+                locator = _affiliation_locator(source, tagged)
+                if locator is None:
                     raise ValueError("Duplicate affiliation lacks a valid original source coordinate")
                 original = {key: value for key, value in tagged.items() if key not in {"source", "source_id", "contributor_raw_ref", "affiliation_locator"}}
                 evidence_key = (source, identity, locator)

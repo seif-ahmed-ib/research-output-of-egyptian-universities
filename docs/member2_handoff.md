@@ -6,9 +6,9 @@ Baseline before R2 corrections: `402be2c`
 
 Owner: Member 2
 
-Status: the six remaining R2 findings plus safe real staging are implemented and verified offline; Gate B remains open until M6 approves the tiny live scope and local credentials are available.
+Status: the two R3 residual findings (A04 retained coordinates and A06 strict replay/accounting) are implemented and verified offline; Gate B remains open until M6 approves the tiny live scope and local credentials are available.
 
-Correction candidate: same `feature/member2-api` branch; final commit SHA is recorded after commit/push. No live API request was made during R2 correction.
+Correction candidate: same `feature/member2-api` branch; final R3 commit SHA is recorded after commit/push. No live API request was made during R3 correction.
 
 ## Scope delivered
 
@@ -138,16 +138,16 @@ For a real run, M4 cleaned works and duplicate lineage/payload evidence must be 
 - `read_cleaned_csv(...)`, `read_handoff_csv(...)`, `read_openalex_ror_crosswalk(...)` — strict CSV boundaries (duplicate/empty headers and row-width errors fail before output).
 - `build_integration_report(...)`, `write_integration_outputs(...)` — reports measured cardinality, uses N/A for zero denominators, preserves empty headers, and preflights all targets/staging paths with the config-aware shared output guard.
 
-## V3 R2 targeted corrections
+## V3 R2/R3 targeted corrections
 
 | Finding | Affected code | Correction and regression evidence | Remaining limitation |
 |---|---|---|---|
 | A01 | `write_integration_outputs`, `run_pilot`, `_save_page` | Config-aware `SyntheticPaths`/`guarded_output_path` preflight covers output root, every target, staging, manifest and raw pages before mkdir/transport. Protected/nested roots keep sentinel bytes and do not call transport. | Symlink refusal is implemented; four repository symlink probes are skipped on this Windows account because privilege is unavailable. |
 | A02 | `save_page_snapshot`, `_preflight_snapshot_paths` | Destination, allowed raw root, manifest schema/rows/hash, cache compatibility, and a manifest path that is a directory are rejected before raw publication. Outside-root and malformed-manifest tests prove no file/byte change. | Raw and manifest publication are sequential, not an invented atomic transaction; a created raw file can require coordinated recovery if later OS publication fails. |
 | A03 | `apply_duplicate_lineage` | Graph nodes are physical `(file, locator)` occurrences rather than logical source IDs. Same-ID chains, explicit survivor refs, cycles, dangling/contradictory edges and physical conflicts are validated before logical aggregation. Forward/reversed replay is identical and M3 strict expansion recovers all three physical occurrences. | Cross-source identity is established by the existing DOI merge; lineage edges themselves remain source-local. |
-| A04 | `_tagged_json_items`, `apply_duplicate_lineage`, `resolve_institutions` | Contributor payload can be supplied inline or through `--duplicate-payloads`; bare unrecoverable edges fail. OA and Crossref affiliations retain contributor `raw_ref` and original author/institution or author/affiliation coordinates. Identical evidence deduplicates; conflicting evidence at one coordinate fails. | M4 must supply payload evidence for duplicate occurrences that are absent from its cleaned survivor row. |
+| A04 | `_affiliation_locator`, `_tagged_json_items`, `apply_duplicate_lineage`, `resolve_institutions` | Retained and duplicate evidence share source-native coordinates: OA `/authorships/{a}/institutions/{i}` and Crossref `/author/{a}/affiliation/{i}`. A raw-backed regression opens each `raw_ref`, follows the combined JSON Pointer (including nonzero indexes), and reaches the exact institution. The two affected demo CSVs were regenerated without changing nominal counts. | M4 must supply payload evidence for duplicate occurrences that are absent from its cleaned survivor row; unprovable unresolved coordinates fail rather than being invented. |
 | A05 | `validate_cleaned_source`, `_read_csv_records`, `read_cleaned_csv` | Exact ordered schema, logical CSV records, strict JSON shapes, canonical DOI, nonnegative integer citations, source IDs and physical refs are enforced. JSON literal `null` is rejected for required arrays/objects instead of being confused with a missing CSV cell. | DOI syntax validation does not prove DOI registration. |
-| A06 | `run_pilot`, `load_selection_inventory`, collection CLI | ROR IDs are canonical and must belong to the approved cleaned inventory before mkdir/transport. Each saved response is recorded in versioned `selection.json` with stream, hash, pulled count, selected indexes and extraction flag. Partial failures preserve inventory/report accounting including unprocessed selected rows. Offline replay accepts only exact inventory+manifest paths and validates all evidence before output. | A real run is intentionally not claimed before M6 approval and credentials. |
+| A06 | `run_pilot`, `BudgetedSession`, `request_json`, `load_selection_inventory`, collection CLI | Replay validates every entry before filtering using explicit source+stream+extract+envelope combinations, raw envelope shape/count, manifest/hash and indexes. Unknown requested streams and incompatible metadata exit nonzero before publication and preserve existing bytes. Actual CLI five/two replay is byte-identical. Every real HTTP attempt/retry is attributed to a stream with safe outcome/status evidence; stream totals reconcile with the shared budget and selected dispositions. Collection and extraction failures retain raw/manifest/inventory and report failure stage, stream and unprocessed rows. | A real run is intentionally not claimed before M6 approval and credentials; failure before any response has attempt evidence but no invented raw inventory entry. |
 | A07 | `request_json` | Safe top-level exceptions use `from None`; raw transport exceptions, URLs, parameters, headers and bodies are never chained/logged. Dummy key/email formatted-traceback regression passes. | Upstream raw response bytes are immutable; any discovered secret-bearing body must be quarantined rather than rewritten/published. |
 | A08 | `_read_json_bytes`, `extract_snapshot_file` | Strict decoder rejects duplicate keys/nonfinite constants. Crossref `items` presence selects list semantics; null/scalar/object `items` fail, empty list is valid, and singleton lookup uses `/message`. | Envelope type comes from the saved response shape; callers should retain stream provenance in the pilot report. |
 | A09 | `resolve_institutions`, `read_openalex_ror_crosswalk`, CLI | Crosswalk IDs are validated as OpenAlex institution IDs and the mapping is applied only to OpenAlex evidence. The same literal ID in Crossref remains unresolved; direct-vs-mapped ROR contradiction becomes `conflicting_ror_evidence`. | No fuzzy/name/parent promotion is performed; non-eligible IDs remain unresolved. |
@@ -155,8 +155,8 @@ For a real run, M4 cleaned works and duplicate lineage/payload evidence must be 
 
 ## Offline acceptance evidence
 
-- Focused Member 2 suite: `115 passed`.
-- Full repository suite: `602 passed, 4 skipped`; all skips are Windows symlink privilege limitations, not claimed passes.
+- Focused Member 2 suite: `123 passed`.
+- Full repository suite: `610 passed, 4 skipped`; all skips are Windows symlink privilege limitations, not claimed passes.
 - Demo replay: two disposable roots, 10 files each, identical relative paths and SHA256 (`DIFF=0`).
 - Synthetic cardinality remains 3 OA + 3 CR → 5 works, 6 logical mapping keys, 1 unmatched affiliation.
 - `python -m pip check` and `git diff --check` are required again immediately before commit.
@@ -187,7 +187,7 @@ Message: these are pre-cleaning pilot occurrences. DOI values are raw, repeated 
 
 ## Remaining gates
 
-- Gate A R2 code corrections are ready for M6 review; final commit SHA is recorded after commit/push.
+- Gate A R3 code corrections are ready for M6 review; final commit SHA is recorded after commit/push.
 - Proposed tiny approval request: Cairo University (`03q21mh05`) + AUC (`0176yqn58`), year 2024, OA selected total 6, CR independent 2, DOI lookups 3, max pages/query 6, shared HTTP attempts 24. This is not executed until M6 explicitly approves.
 - Local `OPENALEX_API_KEY` and `CONTACT_EMAIL` are required after approval; values must never be copied into Git, screenshots or reports.
 - M6 approval is required before wider pilot/full acquisition, official manifest registration, large storage, source priority, or final ID policy.

@@ -158,6 +158,12 @@ def _backoff_delay(
     return max(0.0, delay)
 
 
+def _mark_attempt_outcome(session: Any, outcome: str, status: int | None) -> None:
+    marker = getattr(session, "mark_last_attempt", None)
+    if callable(marker):
+        marker(outcome=outcome, status=status)
+
+
 def request_json(
     session: requests.Session,
     url: str,
@@ -228,9 +234,11 @@ def request_json(
         )
 
         if status == 404 and lookup_404:
+            _mark_attempt_outcome(session, "lookup_not_found", status)
             raise LookupNotFound(f"{source} lookup returned 404")
 
         if status in RETRYABLE_STATUS:
+            _mark_attempt_outcome(session, "retryable_http_status", status)
             if attempt >= attempts_allowed:
                 raise ApiRequestError(
                     f"{source} returned HTTP {status} after {attempt} attempts"
@@ -252,6 +260,7 @@ def request_json(
             continue
 
         if status < 200 or status >= 300:
+            _mark_attempt_outcome(session, "terminal_http_status", status)
             raise ApiRequestError(f"{source} returned terminal HTTP {status}")
 
         content = bytes(response.content)
@@ -263,7 +272,10 @@ def request_json(
             except (ValueError, json.JSONDecodeError) as exc:
                 last_error = ApiShapeError(f"{source} returned invalid JSON")
             else:
+                _mark_attempt_outcome(session, "success", status)
                 return JsonResponse(data=data, content=content, metadata=metadata)
+
+        _mark_attempt_outcome(session, "invalid_json", status)
 
         if attempt >= attempts_allowed:
             raise ApiRequestError(

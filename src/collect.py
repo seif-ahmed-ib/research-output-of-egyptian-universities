@@ -48,6 +48,17 @@ EXTRACT_COLUMNS = (
     "raw_ref",
 )
 
+INVENTORY_COMBINATIONS = {
+    ("openalex", "ror_lookup", False, "openalex_list"),
+    ("openalex", "openalex_works", True, "openalex_list"),
+    ("crossref", "crossref_independent", True, "crossref_list"),
+    ("crossref", "crossref_doi_lookup", True, "crossref_lookup"),
+}
+EXTRACTABLE_STREAMS = {
+    "openalex": {"openalex_works"},
+    "crossref": {"crossref_independent", "crossref_doi_lookup"},
+}
+
 
 @dataclass(frozen=True)
 class SnapshotEvidence:
@@ -490,6 +501,8 @@ def load_selection_inventory(
     """Validate pilot inventory/manifest hashes and return exact replay inputs."""
 
     root = Path(project_root).resolve()
+    if source not in EXTRACTABLE_STREAMS:
+        raise ValueError("Replay source must be openalex or crossref")
     payload = _read_json_bytes(Path(selection_path))
     if not isinstance(payload, dict) or payload.get("version") != 2 or not isinstance(payload.get("files"), list):
         raise ValueError("Selection metadata requires version=2 and files[]")
@@ -505,9 +518,14 @@ def load_selection_inventory(
             raise ValueError("Replay manifest contains malformed or duplicate rows")
         manifest_rows[row["file"]] = row
 
-    wanted = set(streams or ())
-    paths: list[Path] = []
-    selections: dict[str, list[int]] = {}
+    requested = list(streams or ())
+    if len(requested) != len(set(requested)):
+        raise ValueError("Requested inventory streams must be unique")
+    unknown_requested = set(requested) - EXTRACTABLE_STREAMS[source]
+    if unknown_requested:
+        raise ValueError(f"Requested stream is unknown or incompatible with {source}: {sorted(unknown_requested)}")
+    wanted = set(requested)
+    validated: list[tuple[dict[str, Any], Path, str, list[int]]] = []
     seen: set[str] = set()
     for item in payload["files"]:
         if not isinstance(item, dict):
@@ -519,8 +537,9 @@ def load_selection_inventory(
         canonical = canonical_project_path(file_name, root, "data/raw")
         if canonical != file_name:
             raise ValueError("Selection inventory path is not canonical")
-        if item.get("source") not in {"openalex", "crossref"} or not isinstance(item.get("stream"), str):
-            raise ValueError("Selection inventory source/stream is invalid")
+        combination = (item.get("source"), item.get("stream"), item.get("extract"), item.get("envelope"))
+        if combination not in INVENTORY_COMBINATIONS:
+            raise ValueError("Selection inventory source/stream/extract/envelope combination is invalid")
         indexes = item.get("selected_indexes")
         pulled = item.get("pulled")
         if (
@@ -542,7 +561,39 @@ def load_selection_inventory(
             raise ValueError("Selection inventory or manifest hash mismatch")
         if manifest_row.get("rows") != str(pulled):
             raise ValueError("Selection inventory pulled count contradicts manifest rows")
-        if item.get("extract") is not True or item["source"] != source or (wanted and item["stream"] not in wanted):
+        raw_payload = _read_json_bytes(raw)
+        if not isinstance(raw_payload, dict):
+            raise ValueError("Selection inventory raw response must be a JSON object")
+        envelope = item["envelope"]
+        if envelope == "openalex_list":
+            records = raw_payload.get("results")
+            if not isinstance(records, list):
+                raise ValueError("OpenAlex inventory envelope contradicts raw results[]")
+        else:
+            message = raw_payload.get("message")
+            if not isinstance(message, dict):
+                raise ValueError("Crossref inventory envelope requires message object")
+            if envelope == "crossref_list":
+                records = message.get("items")
+                if not isinstance(records, list):
+                    raise ValueError("Crossref list inventory contradicts raw message.items[]")
+            else:
+                if "items" in message:
+                    raise ValueError("Crossref lookup inventory cannot contain message.items")
+                identifier = message.get("DOI") or message.get("URL")
+                if not isinstance(identifier, str) or not identifier.strip():
+                    raise ValueError("Crossref lookup inventory must contain one identified work")
+                records = [message]
+        if not all(isinstance(record, dict) for record in records):
+            raise ValueError("Selection inventory raw records must be JSON objects")
+        if len(records) != pulled:
+            raise ValueError("Selection inventory pulled count contradicts raw response shape")
+        validated.append((item, raw, file_name, indexes))
+
+    paths: list[Path] = []
+    selections: dict[str, list[int]] = {}
+    for item, raw, file_name, indexes in validated:
+        if item["extract"] is not True or item["source"] != source or (wanted and item["stream"] not in wanted):
             continue
         paths.append(raw)
         selections[file_name] = indexes

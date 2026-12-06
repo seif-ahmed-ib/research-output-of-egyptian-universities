@@ -48,6 +48,14 @@ def _cr(source_id, doi, *, title="CR title", affiliations=None, citation=20):
     }
 
 
+def _json_pointer(value, pointer):
+    current = value
+    for token in pointer.split("/")[1:]:
+        token = token.replace("~1", "/").replace("~0", "~")
+        current = current[int(token)] if isinstance(current, list) else current[token]
+    return current
+
+
 @pytest.fixture
 def cleaned_sources():
     oa = collect.extract_openalex_items(
@@ -130,6 +138,60 @@ def test_contributing_affiliations_and_refs_are_preserved(cleaned_sources):
     assert {item["source"] for item in institutions} == {"openalex", "crossref"}
     refs = json.loads(both["source_refs"])
     assert len(refs) == 2
+
+
+def test_retained_affiliation_locators_resolve_against_saved_raw_records(tmp_path):
+    root = tmp_path / "raw-backed"
+    oa_path = root / "data" / "raw" / "openalex" / "page.json"
+    cr_path = root / "data" / "raw" / "crossref" / "page.json"
+    oa_path.parent.mkdir(parents=True)
+    cr_path.parent.mkdir(parents=True)
+    oa_record = _oa("W-RAW", "10.9000/raw", institutions=[])
+    oa_record["authorships"] = [
+        {"author": {"id": "A0"}, "institutions": []},
+        {"author": {"id": "A1"}, "institutions": [{
+            "id": "OA-TARGET", "ror": None, "display_name": "OA target", "country_code": None,
+        }]},
+    ]
+    cr_record = _cr("10.9000/raw", "unused", affiliations=[])
+    cr_record["author"] = [{
+        "given": "A", "family": "B", "affiliation": [
+            {"id": "CR-FOREIGN", "name": "Foreign", "country_code": "US"},
+            {"id": "CR-TARGET", "name": "CR target", "country_code": None},
+        ],
+    }]
+    oa_path.write_text(json.dumps({"meta": {}, "results": [oa_record]}), encoding="utf-8")
+    cr_path.write_text(json.dumps({"message": {"items": [cr_record]}}), encoding="utf-8")
+    oa = collect.extract_snapshot_file(oa_path, source="openalex", project_root=root)
+    cr = collect.extract_snapshot_file(cr_path, source="crossref", project_root=root)
+    oa["doi"] = pd.array(["10.9000/raw"], dtype="string")
+    cr["doi"] = pd.array(["10.9000/raw"], dtype="string")
+    result = integration.resolve_institutions(
+        integration.integrate_works(oa, cr),
+        pd.DataFrame({"university_id": ["U-OTHER"], "ror_id": ["https://ror.org/other"]}),
+    )
+    config = root / "config.yaml"
+    config.write_text(
+        "paths:\n  raw: data/raw\n  interim: data/interim\n  final: data/final\n"
+        "  rejected: data/rejected\n  reports: reports\n  manifest: data/raw/MANIFEST.csv\n",
+        encoding="utf-8",
+    )
+    outputs = integration.write_integration_outputs(
+        result, root / "demo" / "member2", dataset_mode="synthetic",
+        project_root=root, config_path=config,
+    )
+    unmatched = pd.read_csv(outputs["unmatched"])
+    expected = {
+        "OA-TARGET": "/authorships/1/institutions/0",
+        "CR-TARGET": "/author/0/affiliation/1",
+    }
+    for institution_id, locator in expected.items():
+        row = unmatched[unmatched["institution_id"] == institution_id].iloc[0]
+        ref = json.loads(row["raw_ref"])
+        raw_payload = json.loads((root / ref["file"]).read_text(encoding="utf-8"))
+        reached = _json_pointer(raw_payload, ref["locator"] + locator)
+        assert row["affiliation_locator"] == locator
+        assert reached["id"] == institution_id
 
 
 def test_duplicate_lineage_adds_repeated_occurrence_to_existing_mapping(cleaned_sources):

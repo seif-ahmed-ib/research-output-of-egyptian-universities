@@ -40,12 +40,44 @@ class BudgetedSession:
         self._session = session
         self.max_attempts = max_attempts
         self.attempts = 0
+        self.stream = "unattributed"
+        self.evidence: list[dict[str, Any]] = []
+
+    def set_stream(self, stream: str) -> None:
+        self.stream = stream
+
+    def mark_last_attempt(self, *, outcome: str, status: int | None) -> None:
+        if not self.evidence or self.evidence[-1]["sequence"] != self.attempts:
+            raise RuntimeError("Cannot attribute an HTTP outcome without its attempt")
+        self.evidence[-1]["outcome"] = outcome
+        self.evidence[-1]["status"] = status
 
     def get(self, url: str, **kwargs: Any):
         if self.attempts >= self.max_attempts:
             raise AttemptBudgetExceeded("Shared HTTP attempt budget exhausted") from None
         self.attempts += 1
-        return self._session.get(url, **kwargs)
+        sequence = self.attempts
+        try:
+            response = self._session.get(url, **kwargs)
+        except Exception as exc:
+            self.evidence.append({
+                "sequence": sequence,
+                "stream": self.stream,
+                "outcome": "transport_exception",
+                "status": None,
+                "category": type(exc).__name__,
+            })
+            raise
+        status = getattr(response, "status_code", None)
+        status = int(status) if isinstance(status, int) else None
+        self.evidence.append({
+            "sequence": sequence,
+            "stream": self.stream,
+            "outcome": "http_response",
+            "status": status,
+            "category": None,
+        })
+        return response
 
 
 def _request_options(config: dict[str, Any]) -> dict[str, Any]:
@@ -193,24 +225,30 @@ def run_pilot(
         raise RuntimeError("CONTACT_EMAIL is required for Crossref polite access")
 
     (root / "data" / "raw").mkdir(parents=True, exist_ok=False)
-    budgeted = BudgetedSession(session or requests.Session(), max_http_attempts)
     oa_paths: list[Path] = []
-    cr_paths: list[Path] = []
+    cr_independent_paths: list[Path] = []
+    cr_lookup_paths: list[Path] = []
     selections: dict[str, list[int]] = {}
     inventory: list[dict[str, Any]] = []
     mappings: list[dict[str, Any]] = []
     requests_evidence: list[dict[str, Any]] = []
     streams: dict[str, dict[str, int]] = {
-        "openalex_works": {"pulled": 0, "selected": 0, "pages": 0},
-        "crossref_independent": {"pulled": 0, "selected": 0, "pages": 0},
-        "crossref_doi_lookup": {"hits": 0, "misses": 0, "selected": 0},
-        "ror_lookup": {"matched": 0, "missing": 0, "ambiguous": 0, "pages": 0},
+        "openalex_works": {"pulled": 0, "selected": 0, "pages": 0, "extracted": 0, "extraction_rejected": 0},
+        "crossref_independent": {"pulled": 0, "selected": 0, "pages": 0, "extracted": 0, "extraction_rejected": 0},
+        "crossref_doi_lookup": {"pulled": 0, "hits": 0, "misses": 0, "selected": 0, "extracted": 0, "extraction_rejected": 0},
+        "ror_lookup": {"pulled": 0, "matched": 0, "missing": 0, "ambiguous": 0, "pages": 0},
     }
+    budgeted = BudgetedSession(session or requests.Session(), max_http_attempts)
     status = "complete"
     failure: dict[str, str] | None = None
+    current_stream = "ror_lookup"
+    current_stage = "collection"
 
     try:
         for ror_index, ror_id in enumerate(ror_ids, start=1):
+            current_stream = "ror_lookup"
+            current_stage = "collection"
+            budgeted.set_stream(current_stream)
             query_id = f"oa_institution_{ror_index:03d}"
             page = next(iter_openalex_pages(
                 budgeted, endpoint="institutions", params={"filter": f"ror:{ror_id}"},
@@ -226,6 +264,7 @@ def run_pilot(
                 "envelope": "openalex_list",
             })
             streams["ror_lookup"]["pages"] += 1
+            streams["ror_lookup"]["pulled"] += len(page.items)
             requests_evidence.append(_request_row(page, stream="ror_lookup"))
             lookup_ref = json.dumps({"file": relative, "locator": "/results"}, sort_keys=True, separators=(",", ":"))
             if len(page.items) == 0:
@@ -259,6 +298,9 @@ def run_pilot(
                 if work_types:
                     filters.append("type:" + "|".join(work_types))
                 query_id = f"oa_works_{ror_index:03d}_{year}"
+                current_stream = "openalex_works"
+                current_stage = "collection"
+                budgeted.set_stream(current_stream)
                 for work_page in iter_openalex_pages(
                     budgeted, params={"filter": ",".join(filters)}, query_id=query_id,
                     api_key=api_key, per_page=min(2 if not approved_bounded_pilot else 100, max(1, remaining_oa)),
@@ -282,6 +324,9 @@ def run_pilot(
                 affiliation_name = institution.get("display_name")
                 if remaining_cr > 0 and isinstance(affiliation_name, str) and affiliation_name.strip():
                     query_id = f"cr_affiliation_{ror_index:03d}_{year}"
+                    current_stream = "crossref_independent"
+                    current_stage = "collection"
+                    budgeted.set_stream(current_stream)
                     for cr_page in iter_crossref_pages(
                         budgeted,
                         params={"query.affiliation": affiliation_name,
@@ -290,7 +335,7 @@ def run_pilot(
                         max_pages=max_pages, max_records=remaining_cr, request_options=options,
                     ):
                         saved, relative = _save_page(cr_page, root, guard)
-                        cr_paths.append(saved)
+                        cr_independent_paths.append(saved)
                         selections[relative] = list(cr_page.selected_indexes or ())
                         inventory.append({
                             "file": relative, "source": "crossref", "stream": "crossref_independent",
@@ -307,11 +352,16 @@ def run_pilot(
 
         if streams["openalex_works"]["selected"] < limit:
             status = "partial"
+        current_stream = "openalex_works"
+        current_stage = "extraction"
         oa_extract = extract_snapshot_files(oa_paths, source="openalex", project_root=root, selections=selections)
         streams["openalex_works"]["extracted"] = len(oa_extract)
         streams["openalex_works"]["extraction_rejected"] = 0
         dois = [str(value) for value in oa_extract["doi"].dropna().drop_duplicates().head(cr_lookup_limit)]
         for doi_index, doi in enumerate(dois, start=1):
+            current_stream = "crossref_doi_lookup"
+            current_stage = "collection"
+            budgeted.set_stream(current_stream)
             attempts_before = budgeted.attempts
             response = crossref_lookup_doi(budgeted, doi, contact_email=contact_email, request_options=options)
             query_id = f"cr_lookup_{doi_index:03d}"
@@ -327,7 +377,7 @@ def run_pilot(
                 terminal=True, truncated=False, selected_indexes=(0,),
             )
             saved, relative = _save_page(lookup_page, root, guard)
-            cr_paths.append(saved)
+            cr_lookup_paths.append(saved)
             selections[relative] = [0]
             inventory.append({
                 "file": relative, "source": "crossref", "stream": "crossref_doi_lookup",
@@ -335,26 +385,65 @@ def run_pilot(
                 "extract": True, "envelope": "crossref_lookup",
             })
             streams["crossref_doi_lookup"]["hits"] += 1
+            streams["crossref_doi_lookup"]["pulled"] += 1
             streams["crossref_doi_lookup"]["selected"] += 1
             requests_evidence.append(_request_row(lookup_page, stream="crossref_doi_lookup"))
 
-        cr_extract = extract_snapshot_files(cr_paths, source="crossref", project_root=root, selections=selections)
+        current_stream = "crossref_independent"
+        current_stage = "extraction"
+        cr_independent_extract = extract_snapshot_files(
+            cr_independent_paths, source="crossref", project_root=root, selections=selections
+        )
         streams["crossref_independent"]["extracted"] = streams["crossref_independent"]["selected"]
         streams["crossref_independent"]["extraction_rejected"] = 0
+        current_stream = "crossref_doi_lookup"
+        cr_lookup_extract = extract_snapshot_files(
+            cr_lookup_paths, source="crossref", project_root=root, selections=selections
+        )
         streams["crossref_doi_lookup"]["extracted"] = streams["crossref_doi_lookup"]["selected"]
         streams["crossref_doi_lookup"]["extraction_rejected"] = 0
+        cr_extract = pd.concat([cr_independent_extract, cr_lookup_extract], ignore_index=True)
+        current_stage = "publication"
         (root / "data" / "interim").mkdir(parents=True, exist_ok=True)
         write_extract_csv(oa_extract, fixed["oa_extract"])
         write_extract_csv(cr_extract, fixed["cr_extract"])
     except Exception as exc:
         status = "failed"
-        failure = {"category": type(exc).__name__, "reason": str(exc)}
-        for name in ("openalex_works", "crossref_independent", "crossref_doi_lookup"):
-            stream = streams[name]
-            stream["unprocessed"] = max(0, stream.get("selected", 0) - stream.get("extracted", 0) - stream.get("extraction_rejected", 0))
-            stream["accounting_complete"] = 0
+        failure = {
+            "category": type(exc).__name__,
+            "reason": str(exc),
+            "stage": current_stage,
+            "stream": current_stream,
+        }
         raise
     finally:
+        if len(budgeted.evidence) != budgeted.attempts:
+            raise RuntimeError("HTTP attempt evidence does not reconcile with the shared budget")
+        for stream in streams.values():
+            stream["attempts"] = 0
+            stream["successful_attempts"] = 0
+            stream["failed_attempts"] = 0
+        for attempt in budgeted.evidence:
+            stream_name = str(attempt["stream"])
+            if stream_name not in streams:
+                raise RuntimeError("HTTP attempt was not attributed to a known pilot stream")
+            stream = streams[stream_name]
+            stream["attempts"] += 1
+            if attempt["outcome"] == "success":
+                stream["successful_attempts"] += 1
+            else:
+                stream["failed_attempts"] += 1
+        for name in ("openalex_works", "crossref_independent", "crossref_doi_lookup"):
+            stream = streams[name]
+            stream["nonselected"] = max(0, stream["pulled"] - stream["selected"])
+            stream["rejected"] = stream["extraction_rejected"]
+            stream["unprocessed"] = max(
+                0, stream["selected"] - stream["extracted"] - stream["rejected"]
+            )
+            stream["accounting_complete"] = int(
+                stream["pulled"] == stream["selected"] + stream["nonselected"]
+                and stream["selected"] == stream["extracted"] + stream["rejected"] + stream["unprocessed"]
+            )
         report = {
             "dataset_mode": "pilot", "run_id": actual_run_id, "status": status, "failure": failure,
             "scope": {
@@ -365,7 +454,7 @@ def run_pilot(
                 "max_http_attempts_shared": max_http_attempts,
                 "approved_bounded_pilot": approved_bounded_pilot,
             },
-            "http_attempts_used": budgeted.attempts, "streams": streams,
+            "http_attempts_used": budgeted.attempts, "http_attempts": budgeted.evidence, "streams": streams,
             "ror_openalex_mapping": mappings, "requests": requests_evidence,
             "limitations": [
                 "Crossref affiliation search results are candidates, not automatically proven university records.",

@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 from dataclasses import replace
 import json
 from pathlib import Path
+import subprocess
+import sys
 
 import pandas as pd
 import pytest
@@ -242,6 +244,9 @@ def test_full_page_manifest_count_and_bounded_offline_selection(tmp_path):
     extracted = collect.extract_snapshot_file(
         target, source="openalex", project_root=root, selected_indexes=page.selected_indexes
     )
+    expected = root / "data" / "interim" / "pilot_extract.csv"
+    expected.parent.mkdir(parents=True)
+    collect.write_extract_csv(extracted, expected)
     assert evidence.rows == 5
     assert pd.read_csv(manifest).loc[0, "rows"] == 5
     assert len(extracted) == 2
@@ -257,17 +262,23 @@ def test_full_page_manifest_count_and_bounded_offline_selection(tmp_path):
         }],
     }), encoding="utf-8")
     output = root / "replayed.csv"
-    assert collect.main([
+    completed = subprocess.run([
+        sys.executable, "-B", "-m", "src.collect",
         "--source", "openalex", "--selection-metadata", str(selection),
         "--manifest", str(manifest), "--stream", "openalex_works",
         "--output", str(output), "--project-root", str(root),
-    ]) == 0
+    ], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, check=False)
+    assert completed.returncode == 0, completed.stderr
     replayed = pd.read_csv(output)
     assert len(replayed) == 2
     assert [json.loads(value)["locator"] for value in replayed["raw_ref"]] == ["/results/0", "/results/1"]
+    assert output.read_bytes() == expected.read_bytes()
 
 
-@pytest.mark.parametrize("mutation", ["bad_index", "unknown_path", "bad_hash"])
+@pytest.mark.parametrize(
+    "mutation",
+    ["bad_index", "unknown_path", "bad_hash", "unknown_stream", "bad_envelope", "bad_extract", "bad_source", "unknown_cli_stream"],
+)
 def test_selection_replay_metadata_failure_does_not_publish(tmp_path, mutation):
     root = tmp_path / "pilot"
     raw = root / "data" / "raw" / "openalex"
@@ -277,22 +288,37 @@ def test_selection_replay_metadata_failure_does_not_publish(tmp_path, mutation):
     page = _page(b'{"results":[],"meta":{}}', [])
     evidence = collect.save_page_snapshot(page, target, project_root=root, manifest_path=manifest)
     item = {"file": evidence.file, "source": "openalex", "stream": "openalex_works",
-            "sha256": evidence.sha256, "pulled": 0, "selected_indexes": [], "extract": True}
+            "sha256": evidence.sha256, "pulled": 0, "selected_indexes": [], "extract": True,
+            "envelope": "openalex_list"}
     if mutation == "bad_index":
         item["selected_indexes"] = [0]
     elif mutation == "unknown_path":
         item["file"] = "data/raw/openalex/missing.json"
     else:
-        item["sha256"] = "0" * 64
+        if mutation == "bad_hash":
+            item["sha256"] = "0" * 64
+        elif mutation == "unknown_stream":
+            item["stream"] = "typo"
+        elif mutation == "bad_envelope":
+            item["envelope"] = "crossref_lookup"
+        elif mutation == "bad_extract":
+            item["extract"] = False
+        elif mutation == "bad_source":
+            item["source"] = "crossref"
     selection = root / "data" / "raw" / "selection.json"
     selection.write_text(json.dumps({"version": 2, "files": [item]}), encoding="utf-8")
     output = root / "out.csv"
-    with pytest.raises(ValueError):
-        collect.main([
-            "--source", "openalex", "--selection-metadata", str(selection),
-            "--manifest", str(manifest), "--output", str(output), "--project-root", str(root),
-        ])
-    assert not output.exists()
+    output.write_bytes(b"sentinel-before-replay")
+    requested_stream = "typo" if mutation == "unknown_cli_stream" else "openalex_works"
+    completed = subprocess.run([
+        sys.executable, "-B", "-m", "src.collect",
+        "--source", "openalex", "--selection-metadata", str(selection),
+        "--manifest", str(manifest), "--stream", requested_stream,
+        "--output", str(output), "--project-root", str(root), "--overwrite",
+    ], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, check=False)
+    assert completed.returncode != 0
+    assert "ValueError" in completed.stderr
+    assert output.read_bytes() == b"sentinel-before-replay"
 
 
 def test_snapshot_cache_reuse_keeps_original_manifest_time(tmp_path):
