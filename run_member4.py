@@ -36,7 +36,7 @@ if str(ROOT) not in sys.path:
 
 from src.cleaning import (  # noqa: E402
     CHANGELOG_COLUMNS, DEFAULT_FUZZY_MARGIN, DEFAULT_FUZZY_THRESHOLD, EVENT_COLUMNS,
-    REJECT_COLUMNS, STATS_COLUMNS, STEP_INDEX, UNIVERSITY_COLUMNS, WORK_SOURCES, build_cleaned_universities,
+    REJECT_COLUMNS, STATS_COLUMNS, STEP_INDEX, UNIVERSITY_COLUMNS, WORK_COLUMNS, WORK_SOURCES, build_cleaned_universities,
     canonical_json, clean_work_frame, count_status, fuzzy_sensitivity, is_missing,
     match_universities, read_csv_text, validate_matching,
 )
@@ -244,7 +244,7 @@ def run_works(works_dir: Path, sources: list[str], invalid_doi_action: str,
     results = {}
     for source in sources:
         path = works_dir / f"{source}_works.csv"
-        frame = read_csv_text(path)
+        frame = read_csv_text(path, expected_columns=WORK_COLUMNS)
         res = clean_work_frame(frame, source, invalid_doi_action=invalid_doi_action,
                                pre_extraction_rejected=pre_rejected.get(source))
         LOG.info("%s: %d extracted, %d cleaned, %d rejected", source, len(frame), len(res.cleaned), len(res.rejected))

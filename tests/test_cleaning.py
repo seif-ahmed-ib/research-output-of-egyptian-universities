@@ -273,12 +273,13 @@ def test_manual_decision_overrides_and_requires_accepted_candidate(tmp_path):
         match_universities(wiki, cand, cand.iloc[0:0], reg, bad)
 
 
-def test_duplicate_occurrence_raw_ref_refused():
+def test_duplicate_occurrence_raw_ref_collapses_when_identical():
     cand = _cands([{"ror_id": "https://ror.org/A", "name_en": "Alpha University"}])
     reg = _reg([("https://ror.org/A", "accepted", "")])
     wiki = pd.concat([_wiki(["Alpha University"]), _wiki(["Alpha University"])], ignore_index=True)
-    with pytest.raises(ValueError):
-        match_universities(wiki, cand, cand.iloc[0:0], reg)
+    result = match_universities(wiki, cand, cand.iloc[0:0], reg)
+    assert len(result.matching) == 1
+    assert result.rejected.empty
 
 
 def test_consolidation_keeps_ror_without_wiki_and_flags_conflicts():
@@ -459,7 +460,7 @@ def test_a01_config_without_paths_fails_closed(tmp_path):
 def test_a02_strict_csv_intake(tmp_path):
     def write(name, text):
         p = tmp_path / name
-        p.write_text(text, encoding="utf-8", newline="")
+        p.write_text(text,encoding="utf-8",newline="")
         return p
     with pytest.raises(ValueError):
         read_csv_text(write("blank_lead.csv", "\nA,A\nx,y\n"))
@@ -474,6 +475,23 @@ def test_a02_strict_csv_intake(tmp_path):
     assert frame.loc[0, "b"] == "line1\nline2"
     empty = read_csv_text(write("header_only.csv", "a,b\n"))
     assert list(empty.columns) == ["a", "b"] and len(empty) == 0
+
+
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n"])
+def test_a02_work_schema_requires_exact_fourteen_columns_in_order(tmp_path, line_ending):
+    from src.cleaning import WORK_COLUMNS
+    path = tmp_path / "works.csv"
+    path.write_text(",".join(WORK_COLUMNS) + line_ending, encoding="utf-8", newline="")
+    assert list(read_csv_text(path, expected_columns=WORK_COLUMNS).columns) == WORK_COLUMNS
+
+    for columns in (WORK_COLUMNS[:-1], WORK_COLUMNS + ["unexpected"],
+                    WORK_COLUMNS[1:] + WORK_COLUMNS[:1]):
+        path.write_text(",".join(columns) + line_ending, encoding="utf-8", newline="")
+        with pytest.raises(ValueError, match="exactly match"):
+            read_csv_text(path, expected_columns=WORK_COLUMNS)
+
+    with pytest.raises(ValueError, match="14-column contract"):
+        clean_work_frame(pd.DataFrame(columns=WORK_COLUMNS[1:] + WORK_COLUMNS[:1]), "openalex")
 
 
 def test_a03_occurrence_copies_must_agree():
@@ -524,6 +542,30 @@ def test_a05_doi_bridge_keeps_one_work_and_all_affiliations():
         assert {'[{"name":"U1"}]', '[{"name":"U2"}]', '[{"name":"U3"}]'} <= seen | set(res.cleaned["institutions"])
         results.append(tuple(sorted(res.cleaned["source_id"])))
     assert results[0] == results[1]
+
+
+def test_a05_invalid_or_missing_affiliation_arrays_are_not_handed_off():
+    # An explicit empty array is valid, but a missing or malformed array blocks M2 handoff.
+    valid = work(sid="A", raw=ref("/valid"), doi="10.1234/same",
+                 institutions="[]", authorships="[]", title="T")
+    invalid_dup = work(sid="B", raw=ref("/invalid"), doi="10.1234/same",
+                       institutions="not-json", authorships="[]", title="T")
+    res = clean_work_frame(frame(valid, invalid_dup), "openalex")
+    assert res.cleaned.shape[0] == 1
+    assert res.handoff.empty
+    assert "incomplete_affiliation_handoff_payload" in set(res.conflicts["conflict_type"])
+    rejected = res.rejected.iloc[0]
+    payload = json.loads(rejected["record_payload"])
+    assert payload["institutions"] == "not-json"
+    assert "/invalid" in rejected["raw_ref"]
+
+    missing_dup = work(sid="C", raw=ref("/missing"), doi="10.1234/other",
+                       institutions=None, authorships="[]", title="U")
+    valid_survivor = work(sid="C", raw=ref("/survivor"), doi=None,
+                          institutions="[]", authorships="[]", title="U")
+    missing = clean_work_frame(frame(valid_survivor, missing_dup), "openalex")
+    assert missing.handoff.empty
+    assert "incomplete_affiliation_handoff_payload" in set(missing.conflicts["conflict_type"])
 
 
 def test_a05_conflicting_doi_is_quarantined():
@@ -588,15 +630,24 @@ def test_a03_shuffled_copies_and_metadata_variants_are_order_invariant():
     assert one.cleaned.iloc[0]["source_id"] == two.cleaned.iloc[0]["source_id"]
 
 
-def test_a03_duplicate_wikipedia_occurrence_is_refused():
-    from src.cleaning import match_universities
-    wiki = read_csv_text(INPUT / "wikipedia_universities.csv")
-    doubled = pd.concat([wiki, wiki.iloc[[0]]], ignore_index=True)
-    cand = read_csv_text(INPUT / "ror_universities.csv")
-    org = read_csv_text(INPUT / "ror_egyptian_organizations.csv")
-    reg = read_csv_text(REGISTER)
-    with pytest.raises(ValueError):
-        match_universities(doubled, cand, org, reg)
+def test_a03_identical_wikipedia_occurrences_collapse_and_conflicts_quarantine():
+    cand = _cands([{"ror_id": "https://ror.org/A", "name_en": "Alpha University"}])
+    reg = _reg([("https://ror.org/A", "accepted", "")])
+    wiki = _wiki(["Alpha University"])
+    doubled = pd.concat([wiki, wiki], ignore_index=True)
+    same = match_universities(doubled, cand, cand.iloc[0:0], reg)
+    assert len(same.matching) == 1
+    assert any("identical Wikipedia occurrence copy collapsed" in e["reason"] for e in same.events)
+    assert same.rejected.empty
+
+    conflicting = wiki.copy()
+    conflicting.loc[0, "name"] = "Different University"
+    both = pd.concat([wiki, conflicting], ignore_index=True)
+    quarantined = match_universities(both, cand, cand.iloc[0:0], reg)
+    assert quarantined.matching.empty
+    assert len(quarantined.rejected) == 2
+    assert set(quarantined.rejected["reject_reason"]) == {
+        "conflicting_duplicate_wikipedia_occurrence"}
 
 
 def test_a04_leading_zero_identifiers_kept_as_text():

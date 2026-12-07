@@ -193,12 +193,13 @@ def require_columns(frame: pd.DataFrame, columns: Iterable[str], name: str) -> N
         raise ValueError(f"{name} is missing required column(s): {missing}")
 
 
-def read_csv_text(path: str | Path) -> pd.DataFrame:
-    """Read a UTF-8 CSV with every value as text.
+def read_csv_text(path: str | Path, *, expected_columns: list[str] | None = None) -> pd.DataFrame:
+    """Read a UTF-8 CSV with every value as text and optionally enforce its exact schema.
 
     Only empty cells are missing; strings such as 'NA', 'None' or 'nan' stay as
     text so they can be detected as invalid values instead of silently vanishing.
-    Duplicate headers are refused instead of being renamed by pandas.
+    Duplicate headers, ragged records and (when supplied) any missing, extra or
+    reordered columns are refused before a DataFrame is returned.
     """
     path = Path(path)
     with open(path, newline="", encoding="utf-8-sig") as fh:
@@ -206,6 +207,10 @@ def read_csv_text(path: str | Path) -> pd.DataFrame:
     if not records:
         raise ValueError(f"{path.name}: file is empty (no header row)")
     header = records[0]
+    if expected_columns is not None and header != list(expected_columns):
+        raise ValueError(
+            f"{path.name}: columns must exactly match the required order "
+            f"{list(expected_columns)!r}; got {header!r}")
     if any(not h.strip() for h in header):
         raise ValueError(f"{path.name}: header contains a blank column name")
     duplicated = sorted({h for h in header if header.count(h) > 1})
@@ -259,6 +264,24 @@ def _completeness(values: Mapping[str, Any]) -> int:
 def _survivor_key(rec: dict) -> tuple[int, str]:
     # Deterministic: most non-missing fields first, then canonical raw_ref (input-independent).
     return (-_completeness(rec["v"]), rec["raw_ref_key"])
+
+
+def _handoff_payload_problem(record: dict) -> list[str]:
+    """Return fields that cannot safely cross the M2 handoff boundary.
+
+    Only valid JSON arrays qualify. An explicit [] is valid; blank/missing,
+    JSON null, malformed JSON, or a non-array value is not.
+    """
+    problems = []
+    for column in ("institutions", "authorships"):
+        raw = record["orig"].get(column)
+        try:
+            value = strict_json_loads(raw) if isinstance(raw, str) else None
+        except (ValueError, RawRefError):
+            value = None
+        if not isinstance(value, list):
+            problems.append(column)
+    return problems
 
 
 def _handoff_row(dup: dict, survivor: dict, reason: str) -> dict:
@@ -431,7 +454,22 @@ def _link_dedup(recs: list[dict], *, events: list[dict], handoff: list[dict],
             dup["survivor"] = survivor
             _event(events, dup, step, "__record__", dup["raw_ref_key"], survivor["raw_ref_key"],
                    f"{reason}: kept survivor {survivor['orig']['source_id']}", survivor)
-            handoff.append(_handoff_row(dup, survivor, reason))
+            dup_problems = _handoff_payload_problem(dup)
+            survivor_problems = _handoff_payload_problem(survivor)
+            if dup_problems or survivor_problems:
+                conflicts.append({
+                    "source": source,
+                    "group_key": _group_key(members),
+                    "conflict_type": "incomplete_affiliation_handoff_payload",
+                    "raw_refs": canonical_json([dup["raw_ref_key"], survivor["raw_ref_key"]]),
+                    "values": canonical_json({
+                        "duplicate_invalid_or_missing_arrays": dup_problems,
+                        "survivor_invalid_or_missing_arrays": survivor_problems,
+                    }),
+                    "decision_status": "not_handed_off; source evidence retained in rejected/change log",
+                })
+            else:
+                handoff.append(_handoff_row(dup, survivor, reason))
 
 
 def _title_conflict(group: list[dict]) -> str | None:
@@ -451,7 +489,10 @@ def clean_work_frame(frame: pd.DataFrame, source: str, *, invalid_doi_action: st
         raise ValueError(f"source must be one of {WORK_SOURCES}, got {source!r}")
     if invalid_doi_action not in {"null", "reject"}:
         raise ValueError("invalid_doi_action must be 'null' or 'reject'")
-    require_columns(frame, WORK_COLUMNS, f"{source} extract")
+    if list(frame.columns) != WORK_COLUMNS:
+        raise ValueError(
+            f"{source} extract columns must exactly match the 14-column contract "
+            f"in order; expected {WORK_COLUMNS!r}, got {list(frame.columns)!r}")
 
     recs: list[dict] = []
     for pos, row in enumerate(frame[WORK_COLUMNS].to_dict("records")):
@@ -982,23 +1023,51 @@ def match_universities(wiki: pd.DataFrame, candidates: pd.DataFrame, organizatio
     by_norm: dict[str, list[NameEntry]] = {}
     for e in entries:
         by_norm.setdefault(e.norm, []).append(e)
-    refs_seen: set[str] = set()
-    parsed_refs = []
+    grouped_wiki: dict[str, list[tuple[dict, str]]] = {}
     for pos, row in enumerate(wiki.to_dict("records")):
         ref, status = parse_raw_ref(row["raw_ref"])
         if status != "valid":
             raise ValueError(f"wikipedia row {pos + 2}: raw_ref must be a file+locator object")
         ident = occurrence_identity(row["raw_ref"])
-        if ident in refs_seen:
-            raise ValueError(f"duplicate Wikipedia occurrence {ident}")
+        grouped_wiki.setdefault(ident, []).append((row, ref))
+
+    unique_wiki: list[tuple[dict, str, str]] = []
+    wiki_rejected: list[dict] = []
+    wiki_dedup_events: list[dict] = []
+    refs_seen: set[str] = set()
+    for ident, copies in grouped_wiki.items():
+        # raw_ref metadata (optional source_id) is not part of occurrence identity.
+        signatures = {
+            canonical_json({k: _raw_text(v) for k, v in row.items() if k != "raw_ref"})
+            for row, _ in copies
+        }
+        if len(signatures) > 1:
+            for row, ref in copies:
+                name = _raw_text(row.get("name"))
+                wiki_rejected.append({
+                    "source": "wikipedia", "record_id": name or "", "raw_ref": ref,
+                    "step": "dedup_occurrence",
+                    "reject_reason": "conflicting_duplicate_wikipedia_occurrence",
+                    "record_payload": canonical_json({
+                        k: _raw_text(v) for k, v in row.items() if _raw_text(v) is not None}),
+                })
+            continue
+        row, ref = copies[0]
+        unique_wiki.append((row, ref, ident))
         refs_seen.add(ident)
-        parsed_refs.append((ref, ident))
+        for duplicate_row, duplicate_ref in copies[1:]:
+            wiki_dedup_events.append(_uni_event(
+                ref, _raw_text(row.get("name")), "dedup_occurrence", "__record__",
+                duplicate_ref, ref, "identical Wikipedia occurrence copy collapsed"))
+
     decisions_by_ref = _load_decisions(decisions, refs_seen, pool)
 
-    matching_rows, audit_rows, cand_rows, rejected_rows, events = [], [], [], [], []
+    matching_rows, audit_rows, cand_rows = [], [], []
+    rejected_rows = wiki_rejected
+    events = wiki_dedup_events
     wiki_meta: dict[str, dict] = {}
     fuzzy_tops: list[tuple[float, float]] = []
-    for row, (ref, ident) in zip(wiki.to_dict("records"), parsed_refs):
+    for row, ref, ident in unique_wiki:
         name = _raw_text(row["name"])
         norm = normalize_name(name)
         auto = _auto_match(name, norm, by_norm, entries, pool, fuzzy_threshold, fuzzy_margin)
