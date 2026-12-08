@@ -1,0 +1,68 @@
+{
+  "generated_utc": "2026-12-08T07:56:50Z",
+  "provenance": "SYNTHETIC works fixtures (not research data); real ROR/Wikipedia inputs",
+  "options": {
+    "only": "all",
+    "invalid_doi_action": "null",
+    "fuzzy_threshold": 90,
+    "fuzzy_margin": 5,
+    "synthetic_works": true
+  },
+  "inputs_sha256": {
+    "data/interim/wikipedia_universities.csv": "b5e7a869bcecace79ddb1a19922239965fb3a952537e4ae739db0eea4a4e655e",
+    "data/interim/ror_universities.csv": "e1581539f9a202f2b5b64865522216086d22ab4f5cb204566472e689df21ccda",
+    "data/interim/ror_egyptian_organizations.csv": "e871ec3253593a4b84753dc887f883d1d1e3e4fa8dffa42e088cab8bae4904b0",
+    "reports/ror_university_review_round21.csv": "6f6aec7a0c6eb1a69eeb9053e9eba2370f80a27dbf0fada89e1ba98a4575d058",
+    "demo/member4/fixtures/openalex_works.csv": "011f9881bef2529bcadf76896d9a9f5731993fea247f81a31b1567d17d61324e",
+    "demo/member4/fixtures/crossref_works.csv": "2464d468839cb9491e9205a525aeb4aa25263da2740bbb5db2927faa815d4492"
+  },
+  "university_status_counts": {
+    "accepted": 60,
+    "ambiguous": 8,
+    "unmatched": 39,
+    "rejected": 4
+  },
+  "works": {
+    "openalex": {
+      "extracted": 9,
+      "cleaned": 3,
+      "rejected": 6,
+      "extra_copy_rows": 0,
+      "unique_physical_identities": 9,
+      "invalid_ref_rows": 0,
+      "removed_contributors": 0,
+      "genuine_physical_rejects": 6
+    },
+    "crossref": {
+      "extracted": 3,
+      "cleaned": 2,
+      "rejected": 1,
+      "extra_copy_rows": 0,
+      "unique_physical_identities": 3,
+      "invalid_ref_rows": 0,
+      "removed_contributors": 0,
+      "genuine_physical_rejects": 1
+    }
+  },
+  "outputs": [
+    "data\\interim\\cleaned_crossref_works.csv",
+    "data\\interim\\cleaned_openalex_works.csv",
+    "data\\interim\\cleaned_universities.csv",
+    "data\\interim\\university_matching.csv",
+    "data\\interim\\university_matching_audit.csv",
+    "data\\rejected\\rejected_universities.csv",
+    "data\\rejected\\rejected_works.csv",
+    "reports\\cleaning_changelog.csv",
+    "reports\\cleaning_stats.csv",
+    "reports\\crossref_duplicate_affiliation_handoff.csv",
+    "reports\\openalex_duplicate_affiliation_handoff.csv",
+    "reports\\row_change_log.csv",
+    "reports\\university_consolidation_conflicts.csv",
+    "reports\\university_fuzzy_sensitivity.csv",
+    "reports\\university_match_candidates.csv",
+    "reports\\university_matching_review_queue.csv",
+    "reports\\university_matching_summary.md",
+    "reports\\works_dedup_conflicts.csv",
+    "reports/member4_run_summary.json"
+  ]
+}
