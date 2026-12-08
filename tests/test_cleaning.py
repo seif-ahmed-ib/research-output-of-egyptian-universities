@@ -127,7 +127,7 @@ def test_null_dois_never_deduplicated_together():
 
 
 def test_repeated_source_id_survivor_is_deterministic_and_affiliations_kept():
-    rich = work(sid="A", raw=ref("1"), institutions='[{"ror":"x"}]', authorships='[{"a":1}]')
+    rich = work(sid="A", raw=ref("1"), institutions='[{"ror":"x","author_index":0,"institution_index":0}]', authorships='[{"a":1}]')
     poor = work(sid="A", raw=ref("2"), institutions="[]", title=None, publisher=None)
     res1 = clean_work_frame(frame(poor, rich), "openalex")
     res2 = clean_work_frame(frame(rich, poor), "openalex")
@@ -135,7 +135,7 @@ def test_repeated_source_id_survivor_is_deterministic_and_affiliations_kept():
     handoff = res1.handoff.iloc[0]
     assert handoff["duplicate_reason"] == "duplicate_source_id"
     assert handoff["survivor_raw_ref"] == res1.cleaned.loc[0, "raw_ref"]
-    assert handoff["institutions"] == "[]" or handoff["institutions"] == '[{"ror":"x"}]'
+    assert handoff["institutions"] == "[]" or handoff["institutions"] == '[{"ror":"x","author_index":0,"institution_index":0}]'
     assert len(res1.rejected) == 1
     assert res1.rejected.iloc[0]["reject_reason"] == "duplicate_source_id"
 
@@ -528,10 +528,10 @@ def test_a04_strict_nested_json_and_identifier_types():
 
 
 def test_a05_doi_bridge_keeps_one_work_and_all_affiliations():
-    a = work(sid="A", doi=None, raw=ref("/a"), institutions='[{"name":"U1"}]', title="T",
+    a = work(sid="A", doi=None, raw=ref("/a"), institutions='[{"author_index":0,"institution_index":0,"name":"U1"}]', title="T",
              authorships='[{"n":1}]')
-    b = work(sid="A", doi="10.1234/same", raw=ref("/b"), institutions='[{"name":"U2"}]', title="T")
-    c = work(sid="B", doi="10.1234/same", raw=ref("/c"), institutions='[{"name":"U3"}]', title="T")
+    b = work(sid="A", doi="10.1234/same", raw=ref("/b"), institutions='[{"author_index":0,"institution_index":0,"name":"U2"}]', title="T")
+    c = work(sid="B", doi="10.1234/same", raw=ref("/c"), institutions='[{"author_index":0,"institution_index":0,"name":"U3"}]', title="T")
     results = []
     for rows in ((a, b, c), (c, b, a)):
         res = clean_work_frame(frame(*rows), "openalex")
@@ -539,7 +539,7 @@ def test_a05_doi_bridge_keeps_one_work_and_all_affiliations():
         assert len(res.cleaned) == 1 and res.cleaned.iloc[0]["doi"] == "10.1234/same"
         assert len(res.rejected) == 2
         seen = set(res.handoff["survivor_institutions"]) | set(res.handoff["institutions"])
-        assert {'[{"name":"U1"}]', '[{"name":"U2"}]', '[{"name":"U3"}]'} <= seen | set(res.cleaned["institutions"])
+        assert {'[{"author_index":0,"institution_index":0,"name":"U1"}]', '[{"author_index":0,"institution_index":0,"name":"U2"}]', '[{"author_index":0,"institution_index":0,"name":"U3"}]'} <= seen | set(res.cleaned["institutions"])
         results.append(tuple(sorted(res.cleaned["source_id"])))
     assert results[0] == results[1]
 
@@ -551,10 +551,11 @@ def test_a05_invalid_or_missing_affiliation_arrays_are_not_handed_off():
     invalid_dup = work(sid="B", raw=ref("/invalid"), doi="10.1234/same",
                        institutions="not-json", authorships="[]", title="T")
     res = clean_work_frame(frame(valid, invalid_dup), "openalex")
-    assert res.cleaned.shape[0] == 1
+    assert res.cleaned.empty and len(res.rejected) == 2
+    assert all(not event["survivor_raw_ref"] for event in res.events)
     assert res.handoff.empty
     assert "incomplete_affiliation_handoff_payload" in set(res.conflicts["conflict_type"])
-    rejected = res.rejected.iloc[0]
+    rejected = res.rejected.loc[res.rejected.record_id == "B"].iloc[0]
     payload = json.loads(rejected["record_payload"])
     assert payload["institutions"] == "not-json"
     assert "/invalid" in rejected["raw_ref"]
@@ -586,6 +587,7 @@ def test_a06_impossible_or_incomplete_decisions_are_refused():
     from src.cleaning import occurrence_identity
     wiki_refs = {occurrence_identity(wiki_ref)}
     assert _load_decisions(dec(), wiki_refs, {})
+    assert _load_decisions(dec(ror_id=float("nan")), wiki_refs, {})
     for bad in ({"reviewed_on": "2026-02-31"}, {"reviewer": "   "}, {"reason": ""}):
         with pytest.raises(ValueError):
             _load_decisions(dec(**bad), wiki_refs, {})
@@ -627,6 +629,10 @@ def test_a03_shuffled_copies_and_metadata_variants_are_order_invariant():
     one = clean_work_frame(frame(a, b), "openalex")
     two = clean_work_frame(frame(b, a), "openalex")
     assert len(one.cleaned) == len(two.cleaned) == 1
+    for result in (one, two):
+        assert result.rejected.empty and result.handoff.empty
+        assert not any(event["survivor_raw_ref"] for event in result.events)
+        assert result.stats.loc[result.stats.metric == "extra_copy_rows", "value"].item() == 1
     assert one.cleaned.iloc[0]["source_id"] == two.cleaned.iloc[0]["source_id"]
 
 
@@ -643,11 +649,8 @@ def test_a03_identical_wikipedia_occurrences_collapse_and_conflicts_quarantine()
     conflicting = wiki.copy()
     conflicting.loc[0, "name"] = "Different University"
     both = pd.concat([wiki, conflicting], ignore_index=True)
-    quarantined = match_universities(both, cand, cand.iloc[0:0], reg)
-    assert quarantined.matching.empty
-    assert len(quarantined.rejected) == 2
-    assert set(quarantined.rejected["reject_reason"]) == {
-        "conflicting_duplicate_wikipedia_occurrence"}
+    with pytest.raises(ValueError, match="incompatible Wikipedia copies"):
+        match_universities(both, cand, cand.iloc[0:0], reg)
 
 
 def test_a04_leading_zero_identifiers_kept_as_text():
@@ -686,3 +689,24 @@ def test_a06_rejected_decision_with_ror_and_replay_are_stable():
         _load_decisions(bad, wiki_refs, {})
     good = bad.assign(ror_id="")
     assert _load_decisions(good, wiki_refs, {}) == _load_decisions(good, wiki_refs, {})
+
+@pytest.mark.parametrize("field", ["institutions", "authorships"])
+@pytest.mark.parametrize("invalid", [None, "null", "{}", "{broken"])
+def test_invalid_member_blocks_whole_bridge_only(field, invalid):
+    first = work(sid="A", raw=ref("1"))
+    bridge = work(sid="A", doi="10.1234/shared", raw=ref("2"))
+    last = work(sid="B", doi="10.1234/shared", raw=ref("3"))
+    bridge[field] = invalid
+    result = clean_work_frame(frame(first, bridge, last, work(sid="independent")), "openalex")
+    assert result.cleaned.source_id.tolist() == ["independent"]
+    assert len(result.rejected) == 3 and result.handoff.empty
+    assert not any(event["survivor_raw_ref"] for event in result.events)
+    originals = json.loads(result.conflicts.iloc[0]["values"])["originals"]
+    assert len(originals) == 3 and any(row[field] == invalid for row in originals)
+
+
+def test_conflicting_copy_serializes_one_terminal_and_all_originals():
+    rows = [work(sid=sid, raw=ref("one")) for sid in ("X", "Y")]
+    result = clean_work_frame(frame(*rows), "openalex")
+    assert result.cleaned.empty and result.handoff.empty and len(result.rejected) == 1
+    assert json.loads(result.conflicts.iloc[0]["values"]) == rows

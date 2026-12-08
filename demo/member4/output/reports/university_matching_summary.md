@@ -1,6 +1,6 @@
 # University Matching — M4 Run Summary (generated)
 
-Generated (UTC): 2026-12-06T15:06:26Z
+Generated (UTC): 2026-12-08T07:56:50Z
 Provenance: SYNTHETIC works fixtures (not research data); real ROR/Wikipedia inputs
 
 | Result | Rows |
@@ -19,5 +19,5 @@ Rules: `ror_id` is filled only for accepted rows. Fuzzy suggestions appear in re
 
 | Source | Extracted | Cleaned | Rejected |
 |---|---:|---:|---:|
-| openalex | 9 | 4 | 5 |
+| openalex | 9 | 3 | 6 |
 | crossref | 3 | 2 | 1 |

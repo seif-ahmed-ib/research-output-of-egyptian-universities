@@ -1,5 +1,4 @@
 ﻿source,source_id,doi,title,raw_date,work_type,authorships,institutions,countries,abstract_inverted_index,citation_count,topics,publisher,raw_ref
-openalex,W001,10.5555/abc,Synthetic study A,2022-03-01,article,[],"[{""ror"":""https://ror.org/00cb9w016""}]","[""EG""]",,3,[],Synthetic Press,"{""file"":""demo/member4/fixtures/SYNTHETIC_fixture.json"",""locator"":""r1""}"
 openalex,W002,,Synthetic study B,2022-03-01,article,[],[],"[""EG""]",,3,[],Synthetic Press,"{""file"":""demo/member4/fixtures/SYNTHETIC_fixture.json"",""locator"":""r3""}"
 openalex,W003,,Synthetic study C,2022-03-01,article,[],[],"[""EG""]",,,[],Synthetic Press,"{""file"":""demo/member4/fixtures/SYNTHETIC_fixture.json"",""locator"":""r4""}"
 openalex,W004,10.5555/def,Synthetic study D,2022-03-01,article,,[],"[""EG""]",,3,[],Synthetic Press,"{""file"":""demo/member4/fixtures/SYNTHETIC_fixture.json"",""locator"":""r5""}"

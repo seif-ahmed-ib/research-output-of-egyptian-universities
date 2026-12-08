@@ -403,7 +403,11 @@ def run(args: argparse.Namespace) -> dict:
         "inputs_sha256": inputs,
         "university_status_counts": universities["counts"] if universities else None,
         "works": {s: {"extracted": item["rows"], "cleaned": len(item["result"].cleaned),
-                      "rejected": len(item["result"].rejected)} for s, item in (works or {}).items()},
+                      "rejected": len(item["result"].rejected),
+                      **{row.metric: int(row.value) for row in item["result"].stats.itertuples()
+                         if row.metric in {"unique_physical_identities", "extra_copy_rows", "invalid_ref_rows",
+                                           "removed_contributors", "genuine_physical_rejects"}}}
+                  for s, item in (works or {}).items()},
     }
     summary["outputs"] = sorted(str(p.relative_to(output_root)) for p in outputs) + [
         "reports/member4_run_summary.json"]

@@ -1,2 +1,1 @@
 ﻿source,source_id,raw_ref,survivor_source_id,survivor_raw_ref,institutions,authorships,survivor_institutions,survivor_authorships,duplicate_reason
-openalex,W001,"{""file"":""demo/member4/fixtures/SYNTHETIC_fixture.json"",""locator"":""r2""}",W001,"{""file"":""demo/member4/fixtures/SYNTHETIC_fixture.json"",""locator"":""r1""}","[{""ror"":""https://ror.org/00cb9w016""}]",[],"[{""ror"":""https://ror.org/00cb9w016""}]",[],duplicate_source_id

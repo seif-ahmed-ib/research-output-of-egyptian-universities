@@ -21,7 +21,7 @@ From M1 (universities and ROR):
 From M3 (Wikipedia and normalisation):
 - `data/interim/wikipedia_universities.csv`: the 111 Wikipedia occurrences matched against the ROR register.
 - `src/text_processing.py`: `normalize_name_for_matching`, imported by `src/cleaning.py`. The Plan names `src/scraping.py`; the function is identical in both places in the repository.
-- `data/raw/wikipedia/`: two HTML copies. Neither matches the SHA-256 in `MANIFEST.csv`; M3 must reconcile this (see §12).
+- Central raw manifest: ROR only. M6 owns dated Wikipedia registration and legacy archiving.
 
 Shared: `config.yaml` (matching block: threshold and margin).
 
@@ -49,7 +49,7 @@ Integrated into the repository's `requirements.txt` (pandas 3.1.1, RapidFuzz 3.1
 | rejected (M1 scope: Military Technical College, Sadat Academy, Canadian International College, El Shorouk Academy) | 4 |
 | M1 candidate universities in `cleaned_universities.csv` | 72 |
 
-Tests: 44 Member 4 tests passed; full repository suite 534 passed, 1 skipped (Windows drive-letter test). Works path: not run on real data (no M2 extract in the package); verified on synthetic fixtures only.
+Historical pre-R3 tests: 44 Member 4 tests passed; full repository suite 534 passed, 1 skipped (Windows drive-letter test). Works path: not run on real data (no M2 extract in the package); verified on synthetic fixtures only.
 
 ## 4. Actual callable signatures (`src/cleaning.py`)
 - `normalize_doi(value) -> (doi | None, "missing" | "valid_syntax" | "invalid_syntax")`
@@ -91,7 +91,7 @@ Name matching uses `src.text_processing.normalize_name_for_matching` (M3's appro
 `Banha University` → suggestion `https://ror.org/03tn5ee41` ("Benha University"), score 93.75, margin 6.25. Ambiguous and not accepted: the spelling could be a variant of the same university, but only a reviewer can confirm it.
 
 ## 9. Duplicate example (synthetic, with raw_ref)
-In `demo/member4/fixtures/openalex_works.csv`, `W001` occurs at locators `r1` and `r2`. Survivor: `r1` (same completeness, smaller canonical raw_ref). `r2` is rejected as `duplicate_source_id` with its payload, appears in `row_change_log` with `survivor_raw_ref`, and its institutions are preserved in `openalex_duplicate_affiliation_handoff.csv`.
+The W001 rows at r1 and r2 are distinct physical occurrences. Both carry a ROR URL but no native author or institution position. M4 quarantines both and records their originals in works_dedup_conflicts.csv. Neither contributes a survivor pointer or an affiliation payload. The demo uses scalar dates; joint M2 compatibility was verified separately with producer-shaped inputs.
 
 ## 10. Corrections made to the previous version
 - Fuzzy margin was computed across aliases of the same university; now computed between distinct universities.
@@ -122,14 +122,14 @@ In `demo/member4/fixtures/openalex_works.csv`, `W001` occurs at locators `r1` an
 - M1 profiling helper (`scripts/member1/reusable_profile.py`) is not used; the before/after statistics are produced by M4's own `cleaning_stats.csv`.
 - Syntax checks prove nothing about DOI registration. No network calls.
 - **Excel display of Arabic:** every CSV written by `run_member4.py` is UTF-8 with a BOM (`utf-8-sig`), so Excel on Windows shows Arabic names correctly when the file is opened by double-click. Readers in this package accept the BOM. The team should confirm the BOM convention matches M1's input files (which also carry a BOM).
-- Python 3.13 was used for the verification runs. Python 3.11 is the team convention and has not been run yet.
+- Earlier runs used Python 3.13. Independent R3 verification used Windows/Python 3.11.9 (see §15).
 - Nothing here is a final result: `data/final` is written by M6 only.
-- **Provenance finding (M3, not M4):** `data/raw/wikipedia/` contains two different copies of the Wikipedia HTML (`list_of_universities_in_egypt.html` and `list_of_universities_in_egypt__20261201T183447Z.html`). Neither matches the SHA-256 in `MANIFEST.csv` (`b919aaf4…`). The 111 occurrences cite the timestamped copy, which is not in the manifest. M3 must reconcile this before M4 outputs are treated as verified.
+- Central raw manifest: ROR only. M6 owns dated Wikipedia registration and legacy archiving.
 
 ## 13. رسالة التسليم لقائد الفريق (جاهزة للنسخ)
-- **Completed:** cleaning engine (`src/cleaning.py`), matching engine, runner (`run_member4.py`), synthetic demo, missing-value policy, handoff, 44 offline tests. Real works run waits for M2 extracts.
+- **Completed:** cleaning engine (`src/cleaning.py`), matching engine, runner (`run_member4.py`), synthetic demo, missing-value policy, handoff, original 44-test offline suite. Real works run waits for M2 extracts.
 - **Commit / PR:** committed locally on `feature/member4-cleaning` (`6459d8b` code, tests, docs and demo; `71c5b35` generated outputs). **Not pushed**: pushing waits for the team's go-ahead. PR to `main` opened by M4 after the team's first review. No force push, no self-merge.
-- **Actual commands:** see §2. Tests: 44 Member 4 tests passed; full suite 534 passed, 1 skipped (`python -B -m pytest -q -rs -p no:cacheprovider`).
+- **Actual commands:** see §2. Historical pre-R3 tests: 44 Member 4 tests passed; full suite 534 passed, 1 skipped (`python -B -m pytest -q -rs -p no:cacheprovider`).
 - **Input scope and provenance:** real ROR candidate list (72), M1 register (293), Wikipedia occurrences (111). Works inputs: none supplied. Synthetic fixtures are labelled SYNTHETIC in `demo/member4/`.
 - **Accepted / rejected / ambiguous / unmatched:** 60 / 4 / 8 / 39 (Wikipedia occurrences); 72 cleaned universities.
 - **Ambiguous matches:** 8 fuzzy suggestions (Banha → https://ror.org/03tn5ee41 and others) listed in `reports/university_matching_review_queue.csv`.
@@ -145,12 +145,12 @@ Scope: the six independent-review findings only. Interfaces, file names, schemas
 |---|---|---|---|---|
 | A01 | Synthetic output could overwrite a custom reports folder declared in config.yaml | Guards use every path in config.yaml `paths` (plus config.yaml). Missing or unreadable config fails closed. Output roots that overlap or contain a protected path are refused | `test_a01_*`; probe: `paths.reports: demo/custom/reports` refused, sentinel unchanged | `run_member4.py` |
 | A02 | Ragged rows and blank or duplicate headers were silently renamed by pandas | CSV is read with the csv module. A blank leading record, blank or duplicate header, or a record whose width differs from the header is refused before any output. Refusal is tested at reader level; a CLI-level run on malformed input is not yet tested | `test_a02_strict_csv_intake`, `test_a02_malformed_input_refused_before_any_output` | `src/cleaning.py` `read_csv_text` |
-| A03 | Occurrence identity used the whole raw_ref JSON; copies could disagree silently | Identity is file + locator (`src.raw_ref.occurrence_key`). Identical copies collapse to one; incompatible copies are quarantined as a conflict. raw_ref `source_id` that contradicts the row is rejected. Identical Wikipedia copies collapse; conflicting copies are quarantined. Decisions use the same identity | `test_a03_*` | `src/cleaning.py` |
+| A03 | Occurrence identity used the whole raw_ref JSON; copies could disagree silently | Identity is file + locator (`src.raw_ref.occurrence_key`). Identical copies collapse to one; incompatible copies are quarantined as a conflict. raw_ref `source_id` that contradicts the row is rejected. Identical Wikipedia copies collapse; conflicting Wiki copies are refused before publication. Decisions use the same identity | `test_a03_*` | `src/cleaning.py` |
 | A04 | Nested JSON accepted scalars, wrong containers, NaN and duplicate keys; numeric IDs were stringified | Strict JSON loader; per-field container check (lists for authorships, institutions, countries, topics; object for abstract_inverted_index). JSON null is missing; known empties are kept. Non-text source_id or raw_ref is rejected | `test_a04_*` | `src/cleaning.py` |
 | A05 | A DOI shared through a different source_id did not link two occurrences of one work | Occurrences are linked transitively by shared source_id or shared non-null DOI (missing DOIs never link). One survivor per group; the DOI is carried to the survivor when the group has exactly one. M2 handoff requires valid JSON arrays for both institutions and authorships on both records; explicit `[]` is valid, missing/invalid values block handoff and are retained as evidence. Incompatible groups are quarantined | `test_a05_*`; order-invariant | `src/cleaning.py` `_link_dedup` |
 | A06 | Impossible dates and blank reviewer or reason were accepted in manual decisions | `reviewed_on` must be a real calendar date; reviewer and reason must be non-blank; checks run before any output | `test_a06_*` | `src/cleaning.py` `_load_decisions` |
 
-Verification (this copy): focused tests 61 passed; full suite 551 passed, 1 skipped (Windows drive-letter test); pyflakes clean on changed files. University replay run twice on the real inputs: 60 / 8 / 39 / 4, identical outputs, and identical to the committed official files. Synthetic demo replay: OpenAlex 9 = 4 + 5, Crossref 3 = 2 + 1. The committed demo evidence was regenerated from that replay.
+Historical pre-R3 verification reported 61 focused passes and 551 full-suite passes with one skip. The earlier OpenAlex demo retained four and rejected five. Current R3 results are in §15.
 
 Note on Wikipedia provenance (§12): `data/raw/MANIFEST.csv` currently registers the ROR snapshot only. The Wikipedia snapshot used by the 111 occurrences is not in the manifest; M6 owns the registration and archiving of the legacy evidence.
 
@@ -158,7 +158,7 @@ Note on Wikipedia provenance (§12): `data/raw/MANIFEST.csv` currently registers
 ## 15. Follow-up corrections (A02, A03, A05)
 
 - **A02:** Work CSV intake now requires the exact 14-column header in the specified order. Missing, extra, or reordered columns are rejected at file-read time, and the cleaning function independently checks the DataFrame schema before processing. Generic CSV inputs retain their existing flexible schema behavior.
-- **A03:** Repeated Wikipedia rows with the same file+locator identity collapse to one when their content agrees. If copies with the same identity disagree, every copy is quarantined with its original row payload; none is matched. Optional `raw_ref.source_id` metadata does not change occurrence identity.
-- **A05:** Duplicate-work linkage remains transitive across shared `source_id` and non-null DOI. A handoff row is emitted only when both duplicate and survivor have valid JSON arrays in `institutions` and `authorships`; `[]` is valid, while missing, JSON null, malformed JSON, or a non-array blocks handoff. Blocked handoffs are recorded in `works_dedup_conflicts.csv`; original rejected-row payloads and change-log values remain the evidence source. The original file+locator coordinates are retained in handoff references.
-
-Verification note: these follow-up corrections were exercised with focused offline tests. A full repository run is not verifiable from the supplied ZIP because it omits `config.yaml`, `src/logging_utils.py`, `src/output_guard.py`, and some real-input files referenced by existing tests. Do not treat a partial test run as a full-suite pass.
+- **A03:** Each validated work file/locator receives one terminal disposition. Additional rows are audited as copies without survivor pointers. Incompatible copies quarantine one identity and preserve all original rows in conflict evidence. Wikipedia collapses compatible copies and refuses incompatible copies before publishing tables. Manual lookup ignores valid optional ID metadata.
+- **A05:** Preflight every member of a linked component. Missing or malformed arrays, invalid native affiliation coordinates, or competing payloads for one coordinate quarantine the whole component pending M6 review. Other groups and singletons proceed. Valid removed contributors have both a terminal pointer and a payload usable by M2.
+- Input rows = extra copies + unique physical identities + invalid-reference rows. Unique physical identities = retained + distinct contributors + genuine physical rejects. See the record-level metrics in cleaning_stats.csv and the R3 implementation report for the offline verification and legacy demo comparison.
+R3 offline verification on Windows/Python 3.11.9: 72 focused and 559 full-suite tests passed (1 and 5 symlink skips). University replay matched 11/11 CSVs. The legacy synthetic W001 pair has no native institution coordinates and now quarantines; OpenAlex is 3 retained and 6 rejected. The refreshed synthetic release records OpenAlex 9 = 3 + 6 and Crossref 3 = 2 + 1. M6 owns real pilot and production decisions.

@@ -15,7 +15,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Iterable, Mapping
 
 import pandas as pd
 from rapidfuzz import fuzz
@@ -281,7 +281,33 @@ def _handoff_payload_problem(record: dict) -> list[str]:
             value = None
         if not isinstance(value, list):
             problems.append(column)
+        elif column == "institutions" and not _affiliation_coordinates_valid(value, record["source"]):
+            problems.append(column)
     return problems
+
+
+def _affiliation_coordinates_valid(items: list, source: str) -> bool:
+    oa = source == "openalex"
+    parent, child = ("authorships", "institutions") if oa else ("author", "affiliation")
+    seen = {}
+    for item in items:
+        if not isinstance(item, dict):
+            return False
+        locator = item.get("affiliation_locator")
+        if locator is None or (isinstance(locator, str) and not locator.strip()):
+            i, j = item.get("author_index"), item.get("institution_index" if oa else "affiliation_index")
+            if type(i) is not int or type(j) is not int:
+                return False
+            locator = f"/{parent}/{i}/{child}/{j}"
+        if not isinstance(locator, str) or not re.fullmatch(fr"/{parent}/[0-9]+/{child}/[0-9]+", locator.strip()):
+            return False
+        locator = locator.strip()
+        payload = {k: v for k, v in item.items()
+                   if k not in {"source", "source_id", "contributor_raw_ref", "affiliation_locator"}}
+        if locator in seen and seen[locator] != canonical_json(payload):
+            return False
+        seen[locator] = canonical_json(payload)
+    return True
 
 
 def _handoff_row(dup: dict, survivor: dict, reason: str) -> dict:
@@ -295,56 +321,34 @@ def _handoff_row(dup: dict, survivor: dict, reason: str) -> dict:
     }
 
 
-def _dedup(recs: list[dict], *, key_of: Callable[[dict], str | None], step: str,
-           dup_reason: str, events: list[dict], handoff: list[dict],
-           conflicts: list[dict], source: str, group_label: str,
-           conflict_of: Callable[[list[dict]], str | None] | None = None) -> None:
+def _physical_records(recs: list[dict], events: list[dict], conflicts: list[dict]) -> list[dict]:
     groups: dict[str, list[dict]] = {}
-    for rec in _active(recs):
-        key = key_of(rec)
-        if key is not None:
-            groups.setdefault(key, []).append(rec)
+    for rec in recs:
+        ref, status = parse_raw_ref(rec["orig"]["raw_ref"])
+        if status == "valid":
+            groups.setdefault(occurrence_identity(ref), []).append(rec)
+
+    copies = set()
     for key, group in groups.items():
-        if len(group) < 2:
+        if len(group) == 1:
             continue
-        conflict = conflict_of(group) if conflict_of else None
-        if conflict:
-            for rec in group:
-                _reject(rec, step, f"conflicting_{dup_reason}")
+        ordered = sorted(group, key=lambda rec: canonical_json(rec["orig"]))
+        representative = ordered[0]
+        signatures = {(canonical_json({k: v for k, v in rec["orig"].items() if k != "raw_ref"}),
+                       rec["rejected"]) for rec in ordered}
+        if len(signatures) > 1:
+            _reject(representative, "dedup_occurrence", "conflicting_duplicate_occurrence_raw_ref")
             conflicts.append({
-                "source": source, "group_key": f"{group_label}={key}",
-                "conflict_type": conflict,
-                "raw_refs": canonical_json([r["raw_ref_key"] for r in group]),
-                "values": canonical_json(sorted(
-                    {r["v"]["doi"] for r in group} - {None}) if conflict.endswith("doi") or "doi" in conflict
-                    else sorted({normalize_name(r["v"]["title"]) for r in group} - {None})),
-                "decision_status": "pending_team_decision; all occurrences quarantined in rejected",
+                "source": representative["source"], "group_key": key,
+                "conflict_type": "incompatible_occurrence_copies", "raw_refs": canonical_json([key]),
+                "values": canonical_json([rec["orig"] for rec in ordered]),
+                "decision_status": "physical occurrence quarantined; no accepted representative",
             })
-            continue
-        ordered = sorted(group, key=_survivor_key)
-        survivor = ordered[0]
-        for dup in ordered[1:]:
-            _reject(dup, step, dup_reason)
-            dup["survivor"] = survivor
-            _event(events, dup, step, "__record__", dup["raw_ref_key"], survivor["raw_ref_key"],
-                   f"{dup_reason}: kept survivor {survivor['orig']['source_id']}", survivor)
-            handoff.append(_handoff_row(dup, survivor, dup_reason))
-
-
-def _identity_conflict_any(group: list[dict]) -> str | None:
-    dois = {r["v"]["doi"] for r in group if r["v"]["doi"]}
-    titles = {normalize_name(r["v"]["title"]) for r in group} - {None}
-    if len(dois) > 1:
-        return "different_doi_for_same_source_id"
-    if len(titles) > 1:
-        return "different_title_for_same_source_id"
-    return None
-
-
-def _occurrence_conflict(group: list[dict]) -> str | None:
-    """Copies of one occurrence (same file + locator) must agree on every cleaned field."""
-    views = {canonical_json({k: v for k, v in r["v"].items() if k != "raw_ref"}) for r in group}
-    return "incompatible_occurrence_copies" if len(views) > 1 else None
+        for rec in ordered[1:]:
+            copies.add(rec["pos"])
+            _event(events, rec, "dedup_occurrence", "__record__", rec["orig"], None,
+                   "additional input copy of one physical occurrence")
+    return [rec for rec in recs if rec["pos"] not in copies]
 
 
 def _component_conflict(group: list[dict]) -> str | None:
@@ -435,6 +439,21 @@ def _link_dedup(recs: list[dict], *, events: list[dict], handoff: list[dict],
                 "decision_status": "pending_team_decision; all occurrences quarantined in rejected",
             })
             continue
+        problems = {rec["occ_key"]: fields for rec in members
+                    if (fields := _handoff_payload_problem(rec))}
+        if problems:
+            ordered = sorted(members, key=lambda rec: rec["occ_key"])
+            for rec in ordered:
+                _reject(rec, "dedup_doi", "incomplete_affiliation_handoff_payload")
+            conflicts.append({
+                "source": source, "group_key": _group_key(members),
+                "conflict_type": "incomplete_affiliation_handoff_payload",
+                "raw_refs": canonical_json([rec["raw_ref_key"] for rec in ordered]),
+                "values": canonical_json({"invalid_fields": problems,
+                                          "originals": [rec["orig"] for rec in ordered]}),
+                "decision_status": "entire component quarantined pending review; no contributor edges",
+            })
+            continue
         ordered = sorted(members, key=_survivor_key)
         survivor = ordered[0]
         group_dois = {r["v"]["doi"] for r in members if r["v"]["doi"]}
@@ -454,22 +473,7 @@ def _link_dedup(recs: list[dict], *, events: list[dict], handoff: list[dict],
             dup["survivor"] = survivor
             _event(events, dup, step, "__record__", dup["raw_ref_key"], survivor["raw_ref_key"],
                    f"{reason}: kept survivor {survivor['orig']['source_id']}", survivor)
-            dup_problems = _handoff_payload_problem(dup)
-            survivor_problems = _handoff_payload_problem(survivor)
-            if dup_problems or survivor_problems:
-                conflicts.append({
-                    "source": source,
-                    "group_key": _group_key(members),
-                    "conflict_type": "incomplete_affiliation_handoff_payload",
-                    "raw_refs": canonical_json([dup["raw_ref_key"], survivor["raw_ref_key"]]),
-                    "values": canonical_json({
-                        "duplicate_invalid_or_missing_arrays": dup_problems,
-                        "survivor_invalid_or_missing_arrays": survivor_problems,
-                    }),
-                    "decision_status": "not_handed_off; source evidence retained in rejected/change log",
-                })
-            else:
-                handoff.append(_handoff_row(dup, survivor, reason))
+            handoff.append(_handoff_row(dup, survivor, reason))
 
 
 def _title_conflict(group: list[dict]) -> str | None:
@@ -538,6 +542,9 @@ def clean_work_frame(frame: pd.DataFrame, source: str, *, invalid_doi_action: st
             rec["v"]["source"] = source
             rec["v"]["raw_ref"] = canonical
 
+    before_rows = [rec["orig"] for rec in recs]
+    recs = _physical_records(recs, events, conflicts)
+
     # 2. DOI: strip URL/prefix/whitespace, lowercase, syntax check
     for rec in _active(recs):
         o, v = rec["orig"], rec["v"]
@@ -605,12 +612,6 @@ def clean_work_frame(frame: pd.DataFrame, source: str, *, invalid_doi_action: st
                 _event(events, rec, "citation", "citation_count", o["citation_count"], None,
                        "blank cell set to null")
 
-    # 6. occurrence duplicates: identity = file + locator; copies must be identical
-    _dedup(recs, key_of=lambda r: r["occ_key"], step="dedup_occurrence",
-           dup_reason="duplicate_occurrence_raw_ref", events=events, handoff=handoff,
-           conflicts=conflicts, source=source, group_label="occurrence",
-           conflict_of=_occurrence_conflict)
-
     # 7-8. linked works: same source_id or same non-null DOI, transitively, one survivor each
     _link_dedup(recs, events=events, handoff=handoff, conflicts=conflicts, source=source)
 
@@ -628,8 +629,17 @@ def clean_work_frame(frame: pd.DataFrame, source: str, *, invalid_doi_action: st
 
     handoff_df = pd.DataFrame(handoff, columns=HANDOFF_COLUMNS)
     conflicts_df = pd.DataFrame(conflicts, columns=CONFLICT_COLUMNS)
-    before_rows = [rec["orig"] for rec in recs]
-    stats = build_work_stats(source, before_rows, cleaned, rejected, pre_extraction_rejected)
+    stats = build_work_stats(source, before_rows, cleaned, rejected, pre_extraction_rejected,
+                             extra_copies=len(before_rows) - len(recs))
+    invalid_refs = sum(parse_raw_ref(rec["orig"]["raw_ref"])[1] != "valid" for rec in recs)
+    copies = len(before_rows) - len(recs)
+    metrics = {"input_rows": len(before_rows), "extra_copy_rows": copies,
+               "unique_physical_identities": len(recs) - invalid_refs, "invalid_ref_rows": invalid_refs,
+               "removed_contributors": len(handoff), "genuine_physical_rejects": len(rejected) - len(handoff) - invalid_refs}
+    stats = pd.concat([stats, pd.DataFrame([
+        dict(source=source, column="__record__", metric=name, stage="after", value=value,
+             denominator=len(before_rows)) for name, value in metrics.items()
+    ])], ignore_index=True)
     return WorkCleaningResult(source, cleaned, rejected, events, handoff_df, conflicts_df, stats)
 
 
@@ -687,7 +697,8 @@ def _stage_values(rows: list[dict], column: str) -> list[str | None]:
 
 
 def build_work_stats(source: str, before: list[dict], cleaned: pd.DataFrame,
-                     rejected: pd.DataFrame, pre_extraction_rejected: int | None) -> pd.DataFrame:
+                     rejected: pd.DataFrame, pre_extraction_rejected: int | None, *,
+                     extra_copies: int = 0) -> pd.DataFrame:
     """Long-form before/after statistics (reports/cleaning_stats.csv contract).
 
     Percent metrics are count/denominator*100 with the denominator stated; a
@@ -741,8 +752,9 @@ def build_work_stats(source: str, before: list[dict], cleaned: pd.DataFrame,
     if not rejected.empty:
         for reason, count in rejected["reject_reason"].value_counts().sort_index().items():
             add("__record__", f"rejected_reason:{reason}", "after", int(count), n_before)
-    add("__record__", "reconciles_extracted_eq_retained_plus_rejected", "after",
-        int(n_before == n_after + n_rejected), n_before)
+    add("__record__", ("reconciles_extracted_eq_retained_plus_rejected" if not extra_copies else
+                       "reconciles_inputs_eq_copies_plus_retained_plus_rejected"), "after",
+        int(n_before - extra_copies == n_after + n_rejected), n_before)
     if pre_extraction_rejected is not None:
         add("__record__", "pre_extraction_rejected_occurrences", "before", int(pre_extraction_rejected), None)
     return pd.DataFrame(out, columns=STATS_COLUMNS)
@@ -933,10 +945,11 @@ def _auto_match(name: str | None, norm: str | None, by_norm: dict[str, list[Name
 
 def occurrence_identity(raw_ref: Any) -> str:
     """Occurrence identity = canonical file + locator, with no source_id metadata."""
-    try:
-        return occurrence_key(raw_ref, source_id=None)
-    except RawRefError as exc:
-        raise ValueError(f"raw_ref is not a valid occurrence identity: {exc}") from exc
+    ref, status = parse_raw_ref(raw_ref)
+    if status != "valid":
+        raise ValueError("raw_ref is not a valid occurrence identity")
+    obj = strict_json_loads(ref)
+    return _canonical_file_locator(obj["file"], obj["locator"])
 
 
 def _load_decisions(decisions: pd.DataFrame | None, wiki_refs: set[str], pool: dict) -> dict[str, dict]:
@@ -945,7 +958,7 @@ def _load_decisions(decisions: pd.DataFrame | None, wiki_refs: set[str], pool: d
         return {}
     require_columns(decisions, DECISION_COLUMNS, "match decisions")
     out: dict[str, dict] = {}
-    for row in decisions.to_dict("records"):
+    for row in decisions.where(decisions.notna(), None).to_dict("records"):
         ref, _ = parse_raw_ref(row["raw_ref"])
         ident = occurrence_identity(row["raw_ref"]) if ref is not None else None
         if ident is None or ident not in wiki_refs:
@@ -1042,16 +1055,8 @@ def match_universities(wiki: pd.DataFrame, candidates: pd.DataFrame, organizatio
             for row, _ in copies
         }
         if len(signatures) > 1:
-            for row, ref in copies:
-                name = _raw_text(row.get("name"))
-                wiki_rejected.append({
-                    "source": "wikipedia", "record_id": name or "", "raw_ref": ref,
-                    "step": "dedup_occurrence",
-                    "reject_reason": "conflicting_duplicate_wikipedia_occurrence",
-                    "record_payload": canonical_json({
-                        k: _raw_text(v) for k, v in row.items() if _raw_text(v) is not None}),
-                })
-            continue
+            raise ValueError(f"incompatible Wikipedia copies at physical occurrence {ident}")
+        copies.sort(key=lambda pair: pair[1])
         row, ref = copies[0]
         unique_wiki.append((row, ref, ident))
         refs_seen.add(ident)

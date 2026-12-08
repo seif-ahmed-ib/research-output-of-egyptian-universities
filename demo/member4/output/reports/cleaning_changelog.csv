@@ -7,4 +7,3 @@ doi,doi,"normalized DOI: removed URL/prefix/outer whitespace, lowercased",1,"""h
 doi,doi,malformed DOI set to null; original value kept in before_value,1,"""10.5555/bad doi""",
 json,authorships,invalid JSON set to null,1,"""{broken""",
 citation,citation_count,citation_count must be a non-negative integer; set to null,1,"""2.5""",
-dedup_source_id,__record__,duplicate_source_id,1,"""{\""file\"":\""demo/member4/fixtures/SYNTHETIC_fixture.json\"",\""locator\"":\""r2\""}""","""{\""file\"":\""demo/member4/fixtures/SYNTHETIC_fixture.json\"",\""locator\"":\""r1\""}"""

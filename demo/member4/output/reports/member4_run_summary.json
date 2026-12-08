@@ -1,5 +1,5 @@
 {
-  "generated_utc": "2026-12-06T15:06:26Z",
+  "generated_utc": "2026-12-08T07:56:50Z",
   "provenance": "SYNTHETIC works fixtures (not research data); real ROR/Wikipedia inputs",
   "options": {
     "only": "all",
@@ -25,13 +25,23 @@
   "works": {
     "openalex": {
       "extracted": 9,
-      "cleaned": 4,
-      "rejected": 5
+      "cleaned": 3,
+      "rejected": 6,
+      "extra_copy_rows": 0,
+      "unique_physical_identities": 9,
+      "invalid_ref_rows": 0,
+      "removed_contributors": 0,
+      "genuine_physical_rejects": 6
     },
     "crossref": {
       "extracted": 3,
       "cleaned": 2,
-      "rejected": 1
+      "rejected": 1,
+      "extra_copy_rows": 0,
+      "unique_physical_identities": 3,
+      "invalid_ref_rows": 0,
+      "removed_contributors": 0,
+      "genuine_physical_rejects": 1
     }
   },
   "outputs": [
