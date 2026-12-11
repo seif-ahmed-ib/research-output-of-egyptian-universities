@@ -1,36 +1,147 @@
-# Project 23 - Research Output of Egyptian Universities
+<p align="center">
+  <img src="docs/project-banner.svg" alt="Research Output of Egyptian Universities" width="100%">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11">
+  <img src="https://img.shields.io/badge/Data-Wrangling-247B7B?style=flat-square" alt="Data Wrangling">
+  <img src="https://img.shields.io/badge/Project-23-475569?style=flat-square" alt="Project 23">
+  <img src="https://img.shields.io/badge/Release-v1.0-B89B5E?style=flat-square" alt="Release v1.0">
+</p>
+
+<p align="center"><i>From raw scholarly data to reproducible research insights.</i></p>
+<p align="center">
+  <a href="#3-how-to-run">Getting Started</a> ·
+  <a href="#6-figures">Research Findings</a> ·
+  <a href="GUI_README_AR.md">Research Atlas</a> ·
+  <a href="docs/FINAL_COMPLIANCE_AUDIT.md">Academic Evidence</a>
+</p>
+
+---
 
 
 ## 1. Question
+
+### About the Project
+
+An end-to-end academic data wrangling project focused on collecting, cleaning, integrating and analyzing the scholarly research output of Egyptian universities. Developed for DSC 412 — Data Wrangling, Project 23.
+
+### Research Objectives
+
 How many publications (article, review; 2025) did each Egyptian university produce, on which topics, and with which
 countries? Universities are listed with their official Arabic and English names. Counts do not measure quality.
 
 ## 2. Sources
-| source | contents | main defects |
-|---|---|---|
-| ROR data dump | organization registry with names, acronyms, relationships | nested JSON; some Arabic names missing; "education" is wider than "university" |
-| OpenAlex works API and Crossref API | publications, authors, affiliations, abstracts | cursor paging; deep nesting; abstracts as word positions; nested date lists; missing affiliations |
-| Wikipedia list of universities in Egypt | names, founding years, public/national/private group | group only in section headings; footnotes; name variants |
+
+| Source | Access method | Contents and main defects |
+| :--- | :--- | :--- |
+| [ROR](https://ror.org/) | Data dump | Organization names, acronyms, relationships; nested JSON, missing Arabic names, broad education type |
+| [OpenAlex](https://openalex.org/) | REST API | Publications, affiliations, inverted-index abstracts; cursor paging and nested data |
+| [Crossref](https://www.crossref.org/) | REST API | DOI and publication metadata; nested dates and missing affiliations |
+| [Wikipedia](https://en.wikipedia.org/wiki/List_of_universities_in_Egypt) | Cached web scraping | University groups and founding years; headings, footnotes and name variants |
 
 Details: [reports/source_evaluation.md](reports/source_evaluation.md). Collection status: openalex: complete; crossref: complete; ror: complete; wikipedia: complete.
-First retrieval (UTC): 2026-11-29T15:48:14Z.
+First recorded retrieval (UTC): 2026-11-29T15:48:14Z. For the historically imported ROR snapshot, the recorded timestamp is an estimate; see [source acquisition evidence](docs/SOURCE_ACQUISITION_EVIDENCE.md).
+
+### Pipeline Architecture
+
+```mermaid
+flowchart TD
+    ROR[ROR registry] --> RAW[Raw snapshots and manifest]
+    WIKI[Wikipedia HTML] --> RAW
+    OA[OpenAlex API] --> RAW
+    CR[Crossref API] --> RAW
+    RAW --> VERIFY[Verify SHA-256 and parse sources]
+    VERIFY --> EXTRACT[Extract nested records]
+    EXTRACT --> CLEAN[Clean and match]
+    CLEAN --> TEXT[Dates and text processing]
+    TEXT --> JOIN[DOI integration]
+    JOIN --> TRANS[Transform and aggregate]
+    TRANS --> FIG[Statistics, figures and profiling]
+    FIG --> VAL[Validate and publish]
+    VAL --> OUT[Final CSV tables and reports]
+    OUT --> GUI[Egyptian Research Atlas]
+    classDef source fill:#142D3A,stroke:#53C5BA,color:#F1F5F9
+    classDef stage fill:#1E293B,stroke:#64748B,color:#F1F5F9
+    classDef output fill:#263B38,stroke:#D4B478,color:#F1F5F9
+    class ROR,WIKI,OA,CR source
+    class RAW,VERIFY,EXTRACT,CLEAN,TEXT,JOIN,TRANS,FIG,VAL stage
+    class OUT,GUI output
+```
+
+### Technology Stack
+
+| Technology | Purpose |
+| :--- | :--- |
+| Python 3.11, Pandas & NumPy | Data processing |
+| Requests; Beautiful Soup & lxml | API collection and HTML parsing |
+| Python `difflib.SequenceMatcher` | Fuzzy name matching |
+| Matplotlib | Official figures |
+| PyYAML; Pytest | Configuration and tests |
+| Local Python server, HTML/CSS/JS | Research Atlas GUI |
+| Git & Git LFS | Version control and large datasets |
+
+### Repository Structure
+
+```text
+research-output-of-egyptian-universities/
+|-- data/       raw/ · interim/ · rejected/ · final/
+|-- src/        Python pipeline and validation
+|-- reports/    Quality evidence and figures/
+|-- docs/       Academic audit, requirements and guides
+|-- gui/        Research Atlas interface
+|-- tests/      Automated tests
+|-- logs/       Execution and verification evidence
+|-- notebooks/  Exploratory notebooks
+|-- config.yaml
+|-- requirements.txt
+|-- dashboard.py
+|-- START_DASHBOARD.bat
+`-- README.md
+```
+
 
 ## 3. How to run
-Python 3.11 or newer.
 
+Python 3.11 and Git LFS are recommended for the verified release.
+
+### Environment Setup — Windows CMD
+
+Install Git and Git LFS before cloning the repository.
+
+```cmd
+git lfs install
+git clone https://github.com/seif-ahmed-ib/research-output-of-egyptian-universities.git
+cd research-output-of-egyptian-universities
+git lfs pull
+py -3.11 -m venv .venv
+.venv\Scripts\activate.bat
+python -m pip install -r requirements.txt
+python -m pip check
 ```
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
+
+### Run and Verify
+
+```cmd
+python -m pytest -q
 python -m src.pipeline
+python -m src.pipeline trace --random 3 --seed 5
 ```
 
-The last command is the whole pipeline. It runs offline from `data/raw`, first checking every SHA-256 against
-`data/raw/MANIFEST.csv`. Collecting new data needs a free OpenAlex key and a contact e-mail in `.env`
-(see `.env.example`), then `python -m src.pipeline collect`. A 10-record download: `python -m src.pipeline collect --sample 10`.
-Trace final rows to the raw files: `python -m src.pipeline trace --random 3`.
+The pipeline runs offline from `data/raw`, checking every SHA-256 against `data/raw/MANIFEST.csv`. Configuration: [config.yaml](config.yaml). For optional new collection, create a local `.env` from [the example](.env.example) with an OpenAlex key and contact email; never commit credentials. Use `python -m src.pipeline collect` or `python -m src.pipeline collect --sample 10` for the optional sample. Do not recollect to reproduce the archived release.
+
+### Egyptian Research Atlas
+
+```cmd
+START_DASHBOARD.bat
+```
+
+Open [localhost:8766](http://127.0.0.1:8766/) for university and publication exploration, official figures, academic compliance, ingestion, wrangling demonstrations, data quality, record tracing and presentation mode.
+
+[Arabic GUI guide](GUI_README_AR.md) · [Overview screenshot](gui_screenshots/13-overview-1366x768.png) · [Academic evidence screenshot](gui_screenshots/08-compliance-1920x1080.png)
 
 ## 4. Row counts
+
 | source | raw records | rejected | accepted |
 |---|---|---|---|
 | openalex | 65056 | 0 | 65056 |
@@ -57,6 +168,7 @@ ROR: 152297 organizations in the dump, 293 Egyptian, 221 excluded as non-univers
 | works | 65074 | 13 |
 
 ## 5. Key cleaning decisions
+
 1. **DOIs** are lowercased, stripped of URL prefixes and checked by pattern, so both sources share one key. An invalid DOI becomes empty; the record stays.
 2. **Missing values are not invented.** Missing citations stay empty (not zero), missing abstracts stay empty, unknown groups are `Unknown`.
 3. **Duplicates** inside a source (same ID or DOI) keep the most complete record, which inherits every affiliation and raw reference.
@@ -66,6 +178,7 @@ ROR: 152297 organizations in the dump, 293 Egyptian, 221 excluded as non-univers
 7. **Dates** keep their real precision (year, month or day) and works outside 2025 are rejected.
 
 ## 6. Figures
+
 - **01** ([figure](reports/figures/01.png)): Cairo University has the most works in 2025 (9290). The single-year points compare institutions; a time trend cannot be inferred.
 - **02** ([figure](reports/figures/02.png)): SA is the most frequent partner, on 12129 works (18.6% of all 65074 works in the dataset).
 - **03** ([figure](reports/figures/03.png)): Public: 61527, Private: 7860, National: 2003, Unknown: 839. A work with authors in two groups appears in both bars, so bars do not add up to the total.
@@ -74,6 +187,7 @@ ROR: 152297 organizations in the dump, 293 Egyptian, 221 excluded as non-univers
 - **06** ([figure](reports/figures/06.png)): openalex only: 59866, both: 5190, crossref only: 18. Crossref was queried by affiliation ROR and by a bounded DOI lookup, so this is not full coverage.
 
 ## 7. Limitations
+
 - Universities in the final list: 72. The corpus holds only article, review published in 2025 that the sources link to these ROR IDs.
 - The single-year window supports institutional comparison only. Confirm the instructor-assigned date window before submission. A work affiliated with several universities contributes once to each relevant institutional series.
 - Arabic labels missing in ROR may be enriched from official sources with evidence in `university_arabic_names.csv`. Collaboration counts use two-letter source codes, including the user-assigned `XK`.
@@ -84,11 +198,33 @@ ROR: 152297 organizations in the dump, 293 Egyptian, 221 excluded as non-univers
 - Topics are simple keyword tags. Publication counts are not a quality ranking.
 
 ## 8. Team roles
+
+### Meet the Team
+
+Six assigned roles. One research pipeline. These roles describe assigned responsibilities, not verified individual authorship. The original branch history and academic audit document available contribution evidence.
+
 | member | role | files |
 |---|---|---|
-| 1. Ahmed | files and profiling | `src/files.py`, `src/profiling.py` |
-| 2. Abu Bakr | APIs and integration | `src/api.py`, `src/collect.py`, `src/integration.py` |
-| 3. Samira | scraping and text | `src/scraping.py`, `src/abstract_rebuilder.py`, `src/text_processing.py` |
-| 4. Rawda | cleaning and matching | `src/cleaning.py`, `manual_matches.csv` |
-| 5. Mohamed | dates, transformation, figures | `src/dates.py`, `src/transformation.py`, `src/visualization.py` |
-| 6. Seif | validation and publishing | `src/pipeline.py`, `src/validation.py`, `src/publishing.py`, `src/provenance.py`, `src/common.py`, `src/logging_utils.py`, `config.yaml` |
+| [1. Ahmed](https://github.com/ahmedsalah1461966-alt) | files and profiling | `src/files.py`, `src/profiling.py` |
+| [2. Abu Bakr](https://github.com/abobakerkamel) | APIs and integration | `src/api.py`, `src/collect.py`, `src/integration.py` |
+| [3. Samira](https://github.com/samirahazem7-ai) | scraping and text | `src/scraping.py`, `src/abstract_rebuilder.py`, `src/text_processing.py` |
+| [4. Rawda](https://github.com/slmyhsn478-netizen) | cleaning and matching | `src/cleaning.py`, `manual_matches.csv` |
+| [5. Mohamed](https://github.com/Mosayed004) | dates, transformation, figures | `src/dates.py`, `src/transformation.py`, `src/visualization.py` |
+| [6. Seif](https://github.com/seif-ahmed-ib) | validation and publishing | `src/pipeline.py`, `src/validation.py`, `src/publishing.py`, `src/provenance.py`, `src/common.py`, `src/logging_utils.py`, `config.yaml` |
+
+### Project Status
+
+The saved v1.0 release passed 63 automated tests, 23 validation checks and offline reproduction of all 11 final tables. A subsequent fresh GitHub checkout also passed 63 tests and raw/LFS integrity checks. These are recorded release results, not live CI results or guaranteed grades.
+
+- [Final compliance audit](docs/FINAL_COMPLIANCE_AUDIT.md) · [109-item evidence matrix](docs/REQUIREMENTS_TRACEABILITY_MATRIX.csv)
+- [Verification log](logs/final_verification.log) · [GUI QA](GUI_QA.md)
+- [Submission checklist](docs/FINAL_SUBMISSION_CHECKLIST.md) · [Egyptian Arabic defense guide](docs/TEAM_MEMBER_DEFENSE_GUIDE_AR.md)
+
+Academic and administrative evidence remains incomplete; see the audit for the historical source acquisition, assigned study parameter, contribution evidence and cover sheet limitations.
+
+---
+
+<p align="center">
+  <b>Collect. Refine. Connect. Understand.</b><br>
+  <sub>Data Wrangling · Project 23 · Egyptian Universities</sub>
+</p>
