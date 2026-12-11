@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Egyptian Research Atlas</title>
+  <link rel="icon" href="/atlas.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/evidence-ui.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a href="#main" class="skip">Skip to content</a>
+  <div class="shell">
+    <aside class="sidebar" aria-label="Sidebar">
+      <a class="brand" href="#overview">
+        <img src="/atlas.svg" width="42" height="42" alt="">
+        <span><strong>Egyptian</strong><strong>Research Atlas</strong></span>
+      </a>
+      <nav id="navigation" aria-label="Main navigation"></nav>
+      <div class="sidebar-foot">
+        <div class="course"><strong>DSC 412 · Project 23</strong><span>Data Wrangling</span></div>
+        <span class="arabic" lang="ar" dir="rtl">أطلس البحث العلمي المصري</span>
+      </div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <div class="breadcrumb"><span>Research Atlas</span><span aria-hidden="true">/</span><strong id="breadcrumb">Overview</strong></div>
+        <div class="top-actions">
+          <span class="local"><span aria-hidden="true"></span>Local dataset</span>
+          <button type="button" class="button presentation" id="present">Presentation mode</button>
+        </div>
+      </header>
+      <main id="main" tabindex="-1" aria-busy="true"><p class="message">Reading the research release…</p></main>
+    </div>
+  </div>
+  <nav id="presentation-controls" class="presentation-controls" aria-label="Presentation controls" hidden></nav>
+  <dialog id="record-dialog" aria-labelledby="dialog-title"><div id="dialog-content"></div></dialog>
+</body>
+</html>

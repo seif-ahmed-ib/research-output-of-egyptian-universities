@@ -1,4 +1,8 @@
-# Preserve immutable raw data bytes across platforms.
+# Raw bytes must never change, otherwise the SHA-256 check fails after a clone.
 data/raw/** -text
-data/raw/MANIFEST.csv text eol=lf
-data/raw/**/.gitkeep text eol=lf
+data/final/works.csv filter=lfs diff=lfs merge=lfs -text
+data/interim/cleaned_openalex_works.csv filter=lfs diff=lfs merge=lfs -text
+data/interim/integrated_works.csv filter=lfs diff=lfs merge=lfs -text
+data/interim/openalex_works.csv filter=lfs diff=lfs merge=lfs -text
+data/interim/reconstructed_abstracts.csv filter=lfs diff=lfs merge=lfs -text
+data/interim/works.csv filter=lfs diff=lfs merge=lfs -text

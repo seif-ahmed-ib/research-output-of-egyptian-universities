@@ -1,25 +1,10 @@
-# Python virtual environments
+.env
 .venv/
-venv/
-
-# Python cache
 __pycache__/
 *.pyc
 .pytest_cache/
-.ipynb_checkpoints/
-
-# Secrets and credentials
-.env
-.env.*
-!.env.example
-
-# Editor settings
-.vscode/
-.idea/
-
-# Operating system files
-Thumbs.db
-.DS_Store
-
-# Generated runtime logs
-/logs/*.log
+demo_run/
+sample_run/
+data/_candidate/
+data/_previous_final/
+*.tmp

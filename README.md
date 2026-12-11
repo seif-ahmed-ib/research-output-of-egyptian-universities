@@ -1,215 +1,94 @@
+# Project 23 - Research Output of Egyptian Universities
 
-<p align="center">
-  <img src="docs/project-banner.svg" alt="Research Output of Egyptian Universities" width="100%">
-</p>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python">
-  <img src="https://img.shields.io/badge/Data-Wrangling-247B7B?style=flat-square" alt="Data Wrangling">
-  <img src="https://img.shields.io/badge/Project-23-475569?style=flat-square" alt="Project 23">
-  <img src="https://img.shields.io/badge/Status-In%20Development-B89B5E?style=flat-square" alt="Project Status">
-</p>
+## 1. Question
+How many publications (article, review; 2025) did each Egyptian university produce, on which topics, and with which
+countries? Universities are listed with their official Arabic and English names. Counts do not measure quality.
 
-<p align="center">
-  <i>From raw scholarly data to reproducible research insights.</i>
-</p>
+## 2. Sources
+| source | contents | main defects |
+|---|---|---|
+| ROR data dump | organization registry with names, acronyms, relationships | nested JSON; some Arabic names missing; "education" is wider than "university" |
+| OpenAlex works API and Crossref API | publications, authors, affiliations, abstracts | cursor paging; deep nesting; abstracts as word positions; nested date lists; missing affiliations |
+| Wikipedia list of universities in Egypt | names, founding years, public/national/private group | group only in section headings; footnotes; name variants |
 
----
+Details: [reports/source_evaluation.md](reports/source_evaluation.md). Collection status: openalex: complete; crossref: complete; ror: complete; wikipedia: complete.
+First retrieval (UTC): 2026-11-29T15:48:14Z.
 
-## About the Project
+## 3. How to run
+Python 3.11 or newer.
 
-An end-to-end data wrangling project focused on collecting,
-cleaning, integrating, and analyzing the scholarly research
-output of Egyptian universities.
-
-Developed as Project 23 for the Data Wrangling course by
-a team of six members, each contributing to a distinct
-stage of a reproducible research data pipeline.
-
-## Research Objectives
-
-- Collect research metadata from multiple public data sources.
-- Standardize university identities and publication records.
-- Integrate scholarly datasets using DOI and ROR identifiers.
-- Explore publication trends and international collaboration.
-- Analyze university groups and research topics.
-- Produce validated datasets, visualizations, and reproducible reports.
-
-## Data Sources
-
-| Source | Data | Access Method |
-| :--- | :--- | :--- |
-| [ROR](https://ror.org/) | Research organization identities | Data Dump |
-| [OpenAlex](https://openalex.org/) | Scholarly works, affiliations, and abstracts | REST API |
-| [Crossref](https://www.crossref.org/) | DOI and publication metadata | REST API |
-| [Wikipedia](https://en.wikipedia.org/wiki/List_of_universities_in_Egypt) | University classifications and founding years | Web Scraping |
-
-## Pipeline Architecture
-
-```mermaid
-flowchart TD
-    ROR[ROR] --> COL[Data Collection]
-    OA[OpenAlex] --> COL
-    CR[Crossref] --> COL
-    WIKI[Wikipedia] --> COL
-
-    COL --> RAW[Raw Data Snapshots]
-    RAW --> TXT[Text Processing]
-    RAW --> CLEAN[Data Cleaning]
-    TXT --> INT[Data Integration]
-    CLEAN --> INT
-    INT --> TRANS[Transformation]
-    TRANS --> VAL[Validation]
-    VAL --> PUB[Publishing]
-    PUB --> OUT[Final Datasets and Reports]
-
-    classDef source fill:#142D3A,stroke:#53C5BA,color:#F1F5F9
-    classDef stage fill:#1E293B,stroke:#64748B,color:#F1F5F9
-    classDef output fill:#263B38,stroke:#D4B478,color:#F1F5F9
-
-    class ROR,OA,CR,WIKI source
-    class COL,RAW,TXT,CLEAN,INT,TRANS,VAL stage
-    class PUB,OUT output
+```
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python -m src.pipeline
 ```
 
-The diagram represents the planned high-level workflow.
-Detailed stage dependencies are defined in the team plan
-and shared data contracts.
+The last command is the whole pipeline. It runs offline from `data/raw`, first checking every SHA-256 against
+`data/raw/MANIFEST.csv`. Collecting new data needs a free OpenAlex key and a contact e-mail in `.env`
+(see `.env.example`), then `python -m src.pipeline collect`. A 10-record download: `python -m src.pipeline collect --sample 10`.
+Trace final rows to the raw files: `python -m src.pipeline trace --random 3`.
 
-## Technology Stack
+## 4. Row counts
+| source | raw records | rejected | accepted |
+|---|---|---|---|
+| openalex | 65056 | 0 | 65056 |
+| crossref | 5267 | 59 | 5208 |
+| Wikipedia names (43 unmatched, 0 to review) | 111 | 1 | 67 |
 
-| Technology | Purpose |
-| :--- | :--- |
-| Python 3.11 | Core development |
-| Pandas & NumPy | Data processing and transformation |
-| Requests | API communication |
-| Beautiful Soup & lxml | Web scraping |
-| RapidFuzz | University name matching |
-| Matplotlib | Data visualization |
-| PyYAML | Centralized configuration |
-| Pytest | Automated testing |
-| Git & GitHub | Version control and collaboration |
+65074 works after the DOI merge (5190 merged pairs), 0 rejected on dates, **65074 final works**.
 
-## Repository Structure
+ROR: 152297 organizations in the dump, 293 Egyptian, 221 excluded as non-universities, 72 universities. Every rejected record is in `data/rejected/` with its reason, and
+`reports/row_count_reconciliation.csv` balances each step to zero.
 
-```text
-research-output-of-egyptian-universities/
-|
-|-- data/
-|   |-- raw/
-|   |-- interim/
-|   |-- rejected/
-|   `-- final/
-|
-|-- src/
-|-- docs/
-|-- reports/
-|   `-- figures/
-|-- tests/
-|-- logs/
-|-- notebooks/
-|-- demo/
-|
-|-- config.yaml
-|-- requirements.txt
-|-- .env.example
-|-- .gitignore
-`-- README.md
-```
+| final table | rows | columns |
+|---|---|---|
+| country_collaboration_stats | 186 | 2 |
+| data_dictionary | 47 | 11 |
+| row_lineage | 70457 | 10 |
+| universities | 72 | 8 |
+| university_group_stats | 4 | 2 |
+| university_top_terms | 1080 | 3 |
+| university_yearly_stats | 72 | 3 |
+| work_country | 54625 | 2 |
+| work_topic | 86802 | 2 |
+| work_university | 89382 | 2 |
+| works | 65074 | 13 |
 
-| Directory | Purpose |
-| :--- | :--- |
-| `data/raw/` | Original, unmodified data snapshots |
-| `data/interim/` | Intermediate processed datasets |
-| `data/rejected/` | Rejected records with documented reasons |
-| `data/final/` | Validated final datasets |
-| `src/` | Python implementation |
-| `docs/` | Shared contracts and documentation |
-| `reports/` | Quality reports and visualizations |
-| `tests/` | Automated tests |
-| `logs/` | Execution logs |
-| `notebooks/` | Exploratory analysis |
-| `demo/` | Synthetic demonstration data |
+## 5. Key cleaning decisions
+1. **DOIs** are lowercased, stripped of URL prefixes and checked by pattern, so both sources share one key. An invalid DOI becomes empty; the record stays.
+2. **Missing values are not invented.** Missing citations stay empty (not zero), missing abstracts stay empty, unknown groups are `Unknown`.
+3. **Duplicates** inside a source (same ID or DOI) keep the most complete record, which inherits every affiliation and raw reference.
+4. **University matching** goes exact, normalized (Arabic letters and "Al/El" unified), alias, acronym, then fuzzy with threshold 90 and margin 5. A fuzzy match is refused when the ROR name has place words the Wikipedia name lacks ("Damanhour National" is not "Mansoura National"), and "National University of X" is never linked to "X University" (separate institutions). An abbreviation shared by several Wikipedia rows is ignored, and when two rows claim one ROR record the strongest method wins. 0 names await review and 43 are unmatched (`data/interim/university_matching.csv`).
+5. **Universities** are active Egyptian ROR organizations of type education that are named as a university. Hospitals and research centres are not promoted to their parent university.
+6. **Crossref-only works** are kept only with an Egyptian university ROR in an author affiliation; a funder match is not authorship.
+7. **Dates** keep their real precision (year, month or day) and works outside 2025 are rejected.
 
-## Meet the Team
+## 6. Figures
+- **01** ([figure](reports/figures/01.png)): Cairo University has the most works in 2025 (9290). The single-year points compare institutions; a time trend cannot be inferred.
+- **02** ([figure](reports/figures/02.png)): SA is the most frequent partner, on 12129 works (18.6% of all 65074 works in the dataset).
+- **03** ([figure](reports/figures/03.png)): Public: 61527, Private: 7860, National: 2003, Unknown: 839. A work with authors in two groups appears in both bars, so bars do not add up to the total.
+- **04** ([figure](reports/figures/04.png)): 'publisher' is the least complete column after cleaning (24.5% missing). Cleaning does not fill source values it cannot verify.
+- **05** ([figure](reports/figures/05.png)): Median citations: 1 before (65056 records) and 1 after (65056 records). The observed numeric distributions are identical.
+- **06** ([figure](reports/figures/06.png)): openalex only: 59866, both: 5190, crossref only: 18. Crossref was queried by affiliation ROR and by a bounded DOI lookup, so this is not full coverage.
 
-Six members. Complementary expertise. One research pipeline.
+## 7. Limitations
+- Universities in the final list: 72. The corpus holds only article, review published in 2025 that the sources link to these ROR IDs.
+- The single-year window supports institutional comparison only. Confirm the instructor-assigned date window before submission. A work affiliated with several universities contributes once to each relevant institutional series.
+- Arabic labels missing in ROR may be enriched from official sources with evidence in `university_arabic_names.csv`. Collaboration counts use two-letter source codes, including the user-assigned `XK`.
+- Affiliation matching in OpenAlex is automatic and can be wrong or missing. List results show at most 100 authors per work.
+- OpenAlex may report 1 January when only the year is known.
+- Crossref was searched by affiliation ROR (few publishers deposit it) and by DOI lookup (limit: 5000), so the merge figure is not a measure of either source's coverage.
+- Citation counts are a snapshot, and OpenAlex and Crossref count differently; they are never added together.
+- Topics are simple keyword tags. Publication counts are not a quality ranking.
 
-| Phase | Team Member | Responsibility |
-| :---: | :--- | :--- |
-| 01 | [@ahmedsalah1461966-alt](https://github.com/ahmedsalah1461966-alt) | Files & Profiling |
-| 02 | [@abobakerkamel](https://github.com/abobakerkamel) | API & Integration |
-| 03 | [@samirahazem7-ai](https://github.com/samirahazem7-ai) | Scraping & Text Processing |
-| 04 | [@slmyhsn478-netizen](https://github.com/slmyhsn478-netizen) | Data Cleaning |
-| 05 | [@Mosayed004](https://github.com/Mosayed004) | Transformation & Visualization |
-| 06 | [@seif-ahmed-ib](https://github.com/seif-ahmed-ib) | Validation & Publishing — Team Leader |
-
-## Getting Started
-
-### Environment Setup — Windows CMD
-
-```cmd
-py -3.11 -m venv .venv
-.venv\Scripts\activate.bat
-python -m pip install -r requirements.txt
-python -m pip check
-```
-
-### Configuration
-
-Project settings are centralized in [config.yaml](config.yaml).
-
-Shared schemas and dataset interfaces are documented in
-[Data Contracts](docs/data_contracts.md).
-
-Credentials must be stored locally and must never be
-committed to the repository.
-
-### Automated Testing
-
-```cmd
-python -m pytest -v
-```
-
-The shared logging module has passed all ten automated
-unit tests during local development.
-
-## Team Workflow
-
-- Work on the assigned feature branch.
-- Synchronize with `main` before starting new work.
-- Follow the shared configuration and data contracts.
-- Use meaningful commits and pull requests.
-- Never commit credentials or virtual environments.
-- Coordinate before uploading large datasets.
-- Preserve original raw data snapshots.
-
-## Project Status
-
-- [x] Project foundation and repository setup
-- [x] Shared configuration and dependencies
-- [x] Initial data contracts
-- [x] Shared UTC logging and unit tests
-- [ ] Data collection and profiling
-- [ ] Text processing and data cleaning
-- [ ] Data integration and transformation
-- [ ] Visualization and validation
-- [ ] Pipeline orchestration
-- [ ] Provenance and final publishing
-- [ ] End-to-end reproducibility testing
-
-The project is currently under active development.
-Collection scope and source-specific schemas remain
-subject to confirmation against real data.
-
-Research findings, final figures, validation reports,
-execution instructions, and limitations will be added
-after implementation.
-
----
-
-<p align="center">
-  <b>Collect. Refine. Connect. Understand.</b>
-  <br>
-  <sub>Data Wrangling · Project 23 · Egyptian Universities</sub>
-</p>
+## 8. Team roles
+| member | role | files |
+|---|---|---|
+| 1. Ahmed | files and profiling | `src/files.py`, `src/profiling.py` |
+| 2. Abu Bakr | APIs and integration | `src/api.py`, `src/collect.py`, `src/integration.py` |
+| 3. Samira | scraping and text | `src/scraping.py`, `src/abstract_rebuilder.py`, `src/text_processing.py` |
+| 4. Rawda | cleaning and matching | `src/cleaning.py`, `manual_matches.csv` |
+| 5. Mohamed | dates, transformation, figures | `src/dates.py`, `src/transformation.py`, `src/visualization.py` |
+| 6. Seif | validation and publishing | `src/pipeline.py`, `src/validation.py`, `src/publishing.py`, `src/provenance.py`, `src/common.py`, `src/logging_utils.py`, `config.yaml` |

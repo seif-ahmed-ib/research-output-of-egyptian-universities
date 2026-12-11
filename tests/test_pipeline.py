@@ -1,582 +1,377 @@
+"""Tests grouped by member. All data here is synthetic and no test touches the network."""
+import json
+import shutil
+from pathlib import Path
 
-"""Essential pipeline integration tests."""
-
-import hashlib
-
-import pandas as pd
 import pytest
+import requests
 
-from src.pipeline import verify_raw_data
+from src import cleaning, files, pipeline, scraping
+from src.abstract_rebuilder import rebuild_abstract
+from src.api import CollectionError, HttpClient, public_url
+from src.collect import fetch_pages
+from src.common import Context, read_rows
+from src.dates import check_year, parse_date
+from src.demo_data import build_demo, write_demo_config
+from src.integration import doi_merge
+from src.text_processing import normalize_name, tag_topics, tokenize
 
+CODE_ROOT = Path(__file__).resolve().parents[1]
 
-@pytest.fixture
-def manifest_config():
-    return {
-        "paths": {
-            "raw": "data/raw",
-            "manifest": "data/raw/MANIFEST.csv",
-        }
-    }
 
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    def blocked(*args, **kwargs):
+        raise AssertionError("a test tried to use the network")
+    monkeypatch.setattr(requests.Session, "request", blocked)
 
-def create_manifest(root, sources):
-    """Create temporary raw snapshots and their manifest."""
 
-    raw_dir = root / "data" / "raw"
-    raw_dir.mkdir(parents=True, exist_ok=True)
+@pytest.fixture(scope="module")
+def demo(tmp_path_factory):
+    root = tmp_path_factory.mktemp("demo") / "run"
+    build_demo(CODE_ROOT, root)
+    pipeline.run(Context(root))
+    return root
 
-    records = []
 
-    for source in sources:
-        file_path = raw_dir / source / "sample.json"
-        file_path.parent.mkdir(parents=True, exist_ok=True)
+def table(root, name):
+    return read_rows(root / "data" / "final" / f"{name}.csv")
 
-        content = b'{"id": 1}'
-        file_path.write_bytes(content)
 
-        records.append({
-            "file": file_path.relative_to(root).as_posix(),
-            "source_url": f"https://example.org/{source}",
-            "retrieved_at_utc": "2026-11-28T10:00:00Z",
-            "sha256": hashlib.sha256(content).hexdigest(),
-            "rows": 1,
-            "notes": "Synthetic test fixture",
-        })
+# ---------------------------------------------------------------- Member 1
+def test_manifest_detects_a_changed_raw_file(tmp_path):
+    files.save_snapshot(tmp_path, "data/raw/x/a.txt", b"original", "synthetic://", 1)
+    assert files.verify_manifest(tmp_path) == []
+    (tmp_path / "data/raw/x/a.txt").write_bytes(b"edited")
+    assert any("mismatch" in p for p in files.verify_manifest(tmp_path))
 
-    manifest = pd.DataFrame(records)
 
-    manifest.to_csv(
-        raw_dir / "MANIFEST.csv",
-        index=False,
-        encoding="utf-8",
-    )
-
-    return manifest
-
-
-def test_missing_manifest(tmp_path, manifest_config):
-    with pytest.raises(FileNotFoundError):
-        verify_raw_data(manifest_config, tmp_path)
-
-
-def test_valid_manifest(tmp_path, manifest_config):
-    create_manifest(
-        tmp_path,
-        ["ror", "openalex", "crossref", "wikipedia"],
-    )
-
-    result = verify_raw_data(manifest_config, tmp_path)
-
-    assert len(result) == 4
-
-
-def test_missing_required_source(tmp_path, manifest_config):
-    create_manifest(
-        tmp_path,
-        ["ror", "openalex", "wikipedia"],
-    )
-
-    with pytest.raises(
-        RuntimeError, match="Missing required sources: crossref"
-    ):
-        verify_raw_data(manifest_config, tmp_path)
-
-
-def test_modified_raw_file(tmp_path, manifest_config):
-    create_manifest(
-        tmp_path,
-        ["ror", "openalex", "crossref", "wikipedia"],
-    )
-
-    raw_file = (
-        tmp_path / "data" / "raw" / "ror" / "sample.json"
-    )
-
-    raw_file.write_bytes(b'{"id": 999}')
-
-    with pytest.raises(
-        RuntimeError, match="Manifest verification failed"
-    ):
-        verify_raw_data(manifest_config, tmp_path)
-
-
-
-import logging
-
-from test_validation import (
-    config,
-    valid_datasets,
-    additional_datasets,
-)
-
-from src.pipeline import (
-    get_execution_plan,
-    execute_stages,
-    get_required_validation_checks,
-    run_combined_validation,
-    generate_validation_reports,
-    enforce_publication_gate,
-)
-
-
-@pytest.fixture
-def candidate_datasets(valid_datasets, additional_datasets):
-    works, universities, links = valid_datasets
-
-    return {
-        "works": works,
-        "universities": universities,
-        "work_university": links,
-        **additional_datasets,
-    }
-
-
-@pytest.fixture
-def source_counts():
-    return {
-        "openalex": {
-            "input_count": 100,
-            "accepted_count": 80,
-            "rejected_count": 20,
-        },
-        "crossref": {
-            "input_count": 50,
-            "accepted_count": 40,
-            "rejected_count": 10,
-        },
-    }
-
-
-def test_combined_validation(
-    candidate_datasets, source_counts, config
-):
-    results, records = run_combined_validation(
-        candidate_datasets, source_counts, config
-    )
-
-    names = {result.name for result in results}
-    required = get_required_validation_checks(config)
-
-    assert required.issubset(names)
-    assert len(names) == len(results)
-    assert all(result.passed for result in results)
-    assert len(records) == 6
-
-
-def test_combined_reconciliation_failure(
-    candidate_datasets, source_counts, config
-):
-    source_counts["openalex"]["rejected_count"] = 10
-
-    results, _ = run_combined_validation(
-        candidate_datasets, source_counts, config
-    )
-
-    result = next(
-        result for result in results
-        if result.name == "openalex_cleaning_reconciliation"
-    )
-
-    assert not result.passed
-    assert result.failing_rows == 10
-
-
-def test_pipeline_report_generation(
-    tmp_path, candidate_datasets, source_counts, config
-):
-    results, records = run_combined_validation(
-        candidate_datasets, source_counts, config
-    )
-
-    validation_path, reconciliation_path = (
-        generate_validation_reports(
-            results, records, tmp_path, "synthetic", config=config
-        )
-    )
-
-    assert validation_path.is_file()
-    assert reconciliation_path.is_file()
-
-    content = validation_path.read_text(encoding="utf-8")
-
-    assert "synthetic" in content
-    assert "openalex_cleaning_reconciliation" in content
-    assert len(pd.read_csv(reconciliation_path)) == 6
-
-
-def test_pipeline_blocks_synthetic_publication(
-    candidate_datasets, source_counts, config
-):
-    results, _ = run_combined_validation(
-        candidate_datasets, source_counts, config
-    )
-
-    with pytest.raises(RuntimeError, match="Only real data"):
-        enforce_publication_gate(
-            results,
-            config,
-            "synthetic",
-            get_required_validation_checks(config),
-        )
-
-
-def test_pipeline_blocks_missing_checks(
-    candidate_datasets, source_counts, config
-):
-    results, _ = run_combined_validation(
-        candidate_datasets, source_counts, config
-    )
-
-    results = [
-        result for result in results
-        if result.name != "valid_doi_format"
-    ]
-
-    with pytest.raises(
-        RuntimeError, match="Required validation checks"
-    ):
-        enforce_publication_gate(
-            results,
-            config,
-            "real",
-            get_required_validation_checks(config),
-        )
-
-
-def test_pipeline_blocks_failed_validation(
-    candidate_datasets, source_counts, config
-):
-    source_counts["openalex"]["rejected_count"] = 10
-
-    results, _ = run_combined_validation(
-        candidate_datasets, source_counts, config
-    )
-
-    with pytest.raises(
-        RuntimeError, match="Critical validation failure"
-    ):
-        enforce_publication_gate(
-            results,
-            config,
-            "real",
-            get_required_validation_checks(config),
-        )
-
-
-def test_sample_execution_isolation():
-    plan = get_execution_plan(
-        "online", sample_size=10
-    )
-
-    assert plan == ("collect_sample",)
-
-
-def test_pipeline_stops_on_failure():
-    executed = []
-
-    def failing_stage(config):
-        raise RuntimeError("Expected test failure")
-
-    def publish_stage(config):
-        executed.append("publish")
-
-    registry = {
-        "validate": failing_stage,
-        "publish": publish_stage,
-    }
-
-    with pytest.raises(
-        RuntimeError, match="Expected test failure"
-    ):
-        execute_stages(
-            ("validate", "publish"),
-            registry,
-            {},
-            logging.getLogger("test_pipeline"),
-        )
-
-    assert executed == []
-
-
-
-def test_execution_plan_order():
-    offline = get_execution_plan("offline")
-    online = get_execution_plan("online")
-
-    assert offline == (
-        "verify_raw",
-        "extract",
-        "clean_and_text",
-        "integrate",
-        "transform",
-        "aggregate_and_visualize",
-        "validate",
-        "publish",
-    )
-
-    assert online == (
-        "acquire_ror",
-        "acquire_sources",
-        *offline,
-    )
-
-    assert get_execution_plan(
-        "offline", stage="publish"
-    ) == ("verify_raw", "validate", "publish")
-
-
-def test_main_exit_codes(tmp_path, monkeypatch, config):
-    import yaml
-    import src.pipeline as pipeline
-    import src.logging_utils as logging_utils
-
-    monkeypatch.setattr(
-        pipeline, "PROJECT_ROOT", tmp_path
-    )
-
-    monkeypatch.setattr(
-        logging_utils,
-        "setup_logging",
-        lambda *args, **kwargs: None,
-    )
-
-    config_path = tmp_path / "config.yaml"
-
-    config_path.write_text(
-        yaml.safe_dump(config),
-        encoding="utf-8",
-    )
-
-    args = ["--config", str(config_path)]
-
-    assert pipeline.main(
-        args + ["--mode", "online"]
-    ) == 2
-
-    assert pipeline.main(
-        args + ["--mode", "offline", "--sample-size", "10"]
-    ) == 2
-
-    assert pipeline.main(
-        args + ["--mode", "offline", "--stage", "verify_raw"]
-    ) == 1
-
-    create_manifest(
-        tmp_path,
-        ["ror", "openalex", "crossref", "wikipedia"],
-    )
-
-    assert pipeline.main(
-        args + ["--mode", "offline", "--stage", "verify_raw"]
-    ) == 0
-
-
-def test_required_checks_conditional_work_types(
-    candidate_datasets, source_counts, config
-):
-    config["collection"]["work_types"] = None
-
-    results, _ = run_combined_validation(
-        candidate_datasets, source_counts, config
-    )
-
-    assert "valid_work_types" not in (
-        get_required_validation_checks(config)
-    )
-
-    assert "valid_work_types" not in {
-        result.name for result in results
-    }
-
-    config["collection"]["work_types"] = ["article"]
-
-    results, _ = run_combined_validation(
-        candidate_datasets, source_counts, config
-    )
-
-    assert "valid_work_types" in (
-        get_required_validation_checks(config)
-    )
-
-    result = next(
-        result for result in results
-        if result.name == "valid_work_types"
-    )
-
-    assert result.passed
-
-
-
-def test_pipeline_protects_configured_reports(tmp_path, candidate_datasets, source_counts, config):
-    results, records = run_combined_validation(candidate_datasets, source_counts, config)
-    official = tmp_path / "official_reports"
-    official.mkdir()
-    validation = official / "validation_report.md"
-    reconciliation = official / "row_count_reconciliation.csv"
-    validation.write_text("Official validation", encoding="utf-8")
-    reconciliation.write_text("Official reconciliation", encoding="utf-8")
-    config["paths"]["reports"] = str(official)
-
-    with pytest.raises(ValueError, match="Synthetic reports"):
-        generate_validation_reports(results, records, official, "synthetic", config=config)
-
-    assert validation.read_text(encoding="utf-8") == "Official validation"
-    assert reconciliation.read_text(encoding="utf-8") == "Official reconciliation"
-
-
-
-def test_publication_requires_all_cleaning_reconciliations(candidate_datasets, source_counts, config):
-    source_counts["crossref"] = {
-        "input_count": 50,
-        "accepted_count": 40,
-        "rejected_count": 10,
-    }
-    results, _ = run_combined_validation(candidate_datasets, source_counts, config)
-    required = get_required_validation_checks(config)
-
-    enforce_publication_gate(results, config, "real", required)
-
-    incomplete = [
-        result for result in results
-        if result.name != "crossref_cleaning_reconciliation"
-    ]
-
-    with pytest.raises(RuntimeError, match="Required validation checks"):
-        enforce_publication_gate(incomplete, config, "real", required)
-
-
-
-@pytest.mark.parametrize("missing_source", ["openalex", "crossref"])
-def test_reconciliation_rejects_missing_sources(source_counts, missing_source):
-    from src.pipeline import reconcile_cleaning_counts
-
-    del source_counts[missing_source]
-
-    with pytest.raises(ValueError, match="Missing required cleaning sources"):
-        reconcile_cleaning_counts(source_counts)
-
-
-
-def test_manifest_rejects_registered_placeholder(tmp_path, manifest_config):
-    manifest = create_manifest(tmp_path, ["ror", "openalex", "crossref", "wikipedia"])
-    raw_dir = tmp_path / "data" / "raw"
-    original = raw_dir / "crossref" / "sample.json"
-    original.unlink()
-    placeholder = raw_dir / "crossref" / ".gitkeep"
-    placeholder.write_bytes(b"")
-    mask = manifest["file"].eq("data/raw/crossref/sample.json")
-    manifest.loc[mask, "file"] = "data/raw/crossref/.gitkeep"
-    manifest.loc[mask, "sha256"] = hashlib.sha256(b"").hexdigest()
-    manifest.loc[mask, "rows"] = 0
-    manifest.to_csv(raw_dir / "MANIFEST.csv", index=False, encoding="utf-8")
-
-    with pytest.raises(RuntimeError, match="Manifest verification failed"):
-        verify_raw_data(manifest_config, tmp_path)
-
-
-
-def test_manifest_rejects_duplicate_csv_headers(tmp_path, manifest_config):
-    manifest = create_manifest(tmp_path, ["ror", "openalex", "crossref", "wikipedia"])
-    manifest["duplicate_hash"] = "0" * 64
-    manifest = manifest.rename(columns={"duplicate_hash": "sha256"})
-    manifest.to_csv(tmp_path / "data" / "raw" / "MANIFEST.csv", index=False, encoding="utf-8")
-
-    with pytest.raises(ValueError, match="Duplicate manifest headers"):
-        verify_raw_data(manifest_config, tmp_path)
-
-
-
-@pytest.mark.parametrize("mode", ["offline", "online"])
-def test_mode_config_rejects_scalar_work_types(config, mode):
-    from src.pipeline import validate_mode_config
-
-    config["api"]["contact_email"] = "test@example.org"
-    config["collection"].update({
-        "start_year": 1950,
-        "end_year": 2025,
-        "work_types": "article",
-        "crossref_strategy": "doi_lookup",
-    })
-
-    with pytest.raises(ValueError, match="work_types"):
-        validate_mode_config(config, mode)
-
-
-def test_pipeline_rejects_explicit_synthetic_destination_without_config(
-    tmp_path, candidate_datasets, source_counts, config
-):
-    results, records = run_combined_validation(candidate_datasets, source_counts, config)
-    official = tmp_path / "custom_official"
-    official.mkdir()
-    paths = [official / "validation_report.md", official / "row_count_reconciliation.csv"]
-    for path in paths:
-        path.write_text("Official content", encoding="utf-8")
-
-    with pytest.raises(ValueError, match="official_reports_dir"):
-        generate_validation_reports(results, records, official, "synthetic")
-
-    assert [path.read_text(encoding="utf-8") for path in paths] == ["Official content"] * 2
-
-
-@pytest.mark.parametrize("leading", ["\n", "  \t\n"])
-@pytest.mark.parametrize("duplicate", [False, True])
-def test_manifest_preface_uses_same_logical_header(tmp_path, manifest_config, leading, duplicate):
-    manifest = create_manifest(tmp_path, ["ror", "openalex", "crossref", "wikipedia"])
-    if duplicate:
-        manifest["duplicate_hash"] = "0" * 64
-        manifest = manifest.rename(columns={"duplicate_hash": "sha256"})
-    path = tmp_path / "data" / "raw" / "MANIFEST.csv"
-    path.write_text(leading + manifest.to_csv(index=False), encoding="utf-8")
-
-    if duplicate:
-        with pytest.raises(ValueError, match="Duplicate manifest headers"):
-            verify_raw_data(manifest_config, tmp_path)
-    else:
-        assert len(verify_raw_data(manifest_config, tmp_path)) == 4
-
-
-@pytest.mark.parametrize("invalid,field", [
-    ({"end_year": 9999}, "end_year"),
-    ({"crossref_strategy": True}, "crossref_strategy"),
-])
-def test_cli_rejects_invalid_collection_before_stages(tmp_path, monkeypatch, config, invalid, field, capsys):
-    import yaml
-    from src import logging_utils, pipeline
-
-    config["api"]["contact_email"] = "test@example.org"
-    config["collection"].update(
-        start_year=1950, end_year=2025, work_types=["article"], crossref_strategy="doi_lookup"
-    )
-    config["collection"].update(invalid)
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
-    monkeypatch.setattr(logging_utils, "setup_logging", lambda *_: None)
-
-    assert pipeline.main(["--config", str(config_path), "--mode", "online"]) == 2
-    assert field in capsys.readouterr().out
-
-
-def test_required_roster_includes_candidate_type_checks(config):
-    assert {
-        "valid_title_type", "valid_abstract_type", "valid_work_type_type",
-        "valid_founding_year", "work_topic_valid_scalar_types",
-        "university_yearly_stats_valid_scalar_types",
-    } <= get_required_validation_checks(config)
-
-
-def test_pipeline_default_synthetic_destination_preserves_existing_reports(
-    tmp_path, monkeypatch, candidate_datasets, source_counts, config
-):
-    monkeypatch.chdir(tmp_path)
-    results, records = run_combined_validation(candidate_datasets, source_counts, config)
-
-    validation, reconciliation = generate_validation_reports(results, records, None, "synthetic")
-    safe_dir = tmp_path / "demo" / "synthetic_reports"
-    assert validation == safe_dir / "validation_report.md"
-    assert reconciliation == safe_dir / "row_count_reconciliation.csv"
-
-    original = (validation.read_bytes(), reconciliation.read_bytes())
+def test_raw_files_are_never_overwritten(tmp_path):
+    files.save_snapshot(tmp_path, "data/raw/x/a.txt", b"one", "synthetic://", 1)
     with pytest.raises(FileExistsError):
-        generate_validation_reports(results, records, None, "synthetic")
+        files.save_snapshot(tmp_path, "data/raw/x/a.txt", b"two", "synthetic://", 1)
 
-    assert (validation.read_bytes(), reconciliation.read_bytes()) == original
+
+def test_only_universities_are_selected(demo):
+    names = {r["name_en"] for r in read_rows(demo / "data/interim/ror_universities.csv")}
+    assert "Cairo University" in names and "Synthetic Research Centre" not in names
+    assert "Synthetic Foreign University" not in names
+
+
+# ---------------------------------------------------------------- Member 2
+class FakeResponse:
+    def __init__(self, status, body=None, headers=None):
+        self.status_code, self.body, self.headers = status, body or {}, headers or {}
+        self.content, self.url = json.dumps(self.body).encode(), "https://example.test/works?api_key=SECRET"
+
+    def json(self):
+        return self.body
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses, self.headers = list(responses), {}
+
+    def get(self, url, params=None, timeout=None):
+        return self.responses.pop(0)
+
+
+SETTINGS = {"max_retries": 3, "max_requests": 10, "min_delay_seconds": 0, "backoff_seconds": 1, "timeout_seconds": 5}
+
+
+def test_retry_after_429_then_success():
+    waits = []
+    client = HttpClient(SETTINGS, "a@b.c", FakeSession([FakeResponse(429, headers={"Retry-After": "7"}),
+                                                        FakeResponse(200)]), waits.append)
+    assert client.get("https://example.test").status_code == 200
+    assert 7 in waits
+
+
+def test_gives_up_after_max_retries_and_hides_secrets():
+    client = HttpClient(SETTINGS, "a@b.c", FakeSession([FakeResponse(503)] * 3), lambda s: None)
+    with pytest.raises(CollectionError) as error:
+        client.get("https://example.test/?api_key=SECRET")
+    assert "SECRET" not in str(error.value)
+    assert public_url("https://x/y?api_key=K&filter=a&mailto=m@x") == "https://x/y?filter=a"
+
+
+def test_cursor_paging_saves_every_page(tmp_path):
+    pages = [FakeResponse(200, {"results": [1, 2], "meta": {"count": 3, "next_cursor": "b"}}),
+             FakeResponse(200, {"results": [3], "meta": {"count": 3, "next_cursor": None}})]
+    client = HttpClient(SETTINGS, "a@b.c", FakeSession(pages), lambda s: None)
+
+    class Ctx:
+        root = tmp_path
+
+    saved, fetched, total = fetch_pages(Ctx, client, "openalex", "u", {}, "n", lambda b: b["results"],
+                                        lambda b: b["meta"]["next_cursor"], lambda b: b["meta"]["count"])
+    assert (len(saved), fetched, total) == (2, 3, 3)
+    assert files.verify_manifest(tmp_path) == []
+    assert all("SECRET" not in row["source_url"] for row in files.read_manifest(tmp_path))
+
+
+def test_missing_doi_never_matches_missing_doi():
+    import pandas as pd
+    frame = pd.DataFrame({"doi": ["", "10.1/a"], "source_id": ["1", "2"]})
+    _, stats = doi_merge(frame, frame)
+    assert (stats["both"], stats["openalex_only"], stats["crossref_only"]) == (1, 1, 1)
+
+
+# ---------------------------------------------------------------- Member 3
+@pytest.mark.parametrize("index, expected", [
+    ({"research": [1], "Egyptian": [0]}, ("Egyptian research", "complete")),
+    ({"the": [0, 2], "end": [3], "to": [1]}, ("the to the end", "complete")),
+    ({"a": [0], "c": [2]}, ("a c", "partial")),
+    ({"a": [0], "b": [0]}, ("", "invalid")),
+    ({"a": [-1]}, ("", "invalid")),
+    (None, ("", "missing")),
+    ({}, ("", "missing")),
+])
+def test_rebuild_abstract(index, expected):
+    assert rebuild_abstract(index) == expected
+
+
+def test_arabic_and_english_normalization():
+    assert normalize_name("جامعة الإسكندرية") == normalize_name("جامعه الاسكندريه")
+    assert normalize_name("El-Sadat University") == normalize_name("Al Sadat University")
+
+
+def test_tokens_and_topics():
+    assert tokenize("The study of water pollution in 2024") == ["water", "pollution"]
+    topics = {"Environment": ["pollution"], "Physics": ["quantum"]}
+    assert tag_topics("Water pollution", topics) == ["Environment"]
+    assert tag_topics("Pollutionless", topics) == ["Unknown"]
+
+
+def test_group_comes_from_the_heading_on_a_real_looking_page():
+    page = ("<html class='vector-feature-toc-pinned vector-toc-available'><body><div class='mw-parser-output'>"
+            "<div class='mw-heading mw-heading2'><h2>Private universities</h2></div>"
+            "<table class='wikitable'><tr><th>University</th><th>Year established</th></tr>"
+            "<tr><td>Test University<sup>[1]</sup></td><td>2005</td></tr></table></div></body></html>")
+    rows = scraping.parse_universities(page.encode(), "data/raw/wikipedia/x.html", "https://en.wikipedia.org/wiki/x")
+    assert [(r["name"], r["group"], r["founding_year"]) for r in rows] == [("Test University", "Private", 2005)]
+
+
+# ---------------------------------------------------------------- Member 4
+@pytest.mark.parametrize("value, expected", [
+    ("https://doi.org/10.1234/ABC ", "10.1234/abc"), ("doi: 10.5555/x(1)", "10.5555/x(1)"),
+    ("11.1234/abc", None), ("", None), (None, None),
+])
+def test_normalize_doi(value, expected):
+    assert cleaning.normalize_doi(value) == expected
+
+
+def university(ror, name, acronym=""):
+    return {"ror_id": ror, "name_en": name, "name_ar": "", "aliases": "[]", "former_names": "[]",
+            "acronyms": json.dumps([acronym] if acronym else [])}
+
+
+MATCHING = {"fuzzy_threshold": 90, "min_margin": 5, "review_floor": 75, "distinguishing_words": ["national"]}
+
+
+def test_helwan_matches_and_national_branch_does_not():
+    universities = [university("r1", "Helwan University", "HU"), university("r2", "Alexandria University")]
+    assert cleaning.match_name("Helwan University", "HU", universities, MATCHING)[:2] == ("r1", "exact")
+    assert cleaning.match_name("Helwan Universty", "", universities, MATCHING)[4] == "accepted"
+    assert cleaning.match_name("Alexandria National University", "", universities, MATCHING)[4] != "accepted"
+
+
+# Real ROR names, taken from the first full run: these used to be matched wrongly or left for hand review.
+REAL = [university("mans", "Mansoura National University", "MNU"), university("benha", "Benha National University", "BNU"),
+        university("alex", "Alexandria National University", "ANU"), university("dam", "Damanhour University"),
+        university("sadat", "University of Sadat City"), university("arish", "Arish University"),
+        university("deraya", "Deraya University"), university("nahda", "Nahda University", "NUB"),
+        university("men", "Menoufia University")]
+REAL_MATCHING = {**MATCHING, "generic_words": ["university", "national", "of", "the", "in", "for", "and", "egypt"]}
+
+
+def test_a_different_place_name_is_never_a_fuzzy_match():
+    # "Damanhour National University" looks 91% like "Mansoura National University" but is another institution.
+    for name in ("Damanhour National University", "Rashid University", "Badya University", "Luxor National University"):
+        assert cleaning.match_name(name, "", REAL, REAL_MATCHING)[:5:4] == ("", "unmatched"), name
+
+
+def test_national_and_public_university_of_the_same_city_are_not_linked():
+    assert cleaning.match_name("Damanhour National University", "", REAL, REAL_MATCHING)[4] == "unmatched"
+    assert cleaning.match_name("National University of Sadat City", "", REAL, REAL_MATCHING)[4] == "unmatched"
+    assert cleaning.match_name("Menoufia National University", "MNU", REAL, REAL_MATCHING, {"MNU"})[4] == "unmatched"
+
+
+def test_a_typo_in_a_distinguishing_word_still_matches_and_a_shared_abbreviation_does_not():
+    assert cleaning.match_name("Benha Naitional University", "BNU", REAL, REAL_MATCHING)[:2] == ("benha", "acronym")
+    assert cleaning.match_name("Benha Naitional University", "", REAL, REAL_MATCHING)[::4] == ("benha", "accepted")
+    assert cleaning.match_name("Minya National University", "MNU", REAL, REAL_MATCHING, {"MNU"})[0] != "mans"
+
+
+def test_extra_place_words_go_to_review_not_to_acceptance():
+    result = cleaning.match_name("Deraya University in Minya", "", REAL, REAL_MATCHING)
+    assert (result[0], result[4]) == ("deraya", "needs_review")
+
+
+def test_exact_claim_beats_an_earlier_fuzzy_guess_and_duplicates_keep_the_first_row(tmp_path):
+    (tmp_path / "data/interim").mkdir(parents=True)
+    write_demo_config(CODE_ROOT / "config.yaml", tmp_path / "config.yaml")
+    (tmp_path / "manual_matches.csv").write_text("wikipedia_name,ror_id,reviewer,review_note\n", encoding="utf-8")
+    columns = ["ror_id", "name_en", "name_ar", "aliases", "former_names", "acronyms", "established", "country_code", "raw_ref"]
+    rows = [dict(zip(columns, [u["ror_id"], u["name_en"], "", "[]", "[]", u["acronyms"], "", "EG", "r"])) for u in REAL]
+    wiki_columns = ["name", "abbreviation", "founding_year", "group", "section", "source_url", "raw_ref"]
+    wiki = [dict(zip(wiki_columns, [n, "", "", g, g, "u", f"w{i}"])) for i, (n, g) in enumerate([
+        ("Damanhour National University", "National"), ("Mansoura National University", "National"),
+        ("Alexandria National University", "National"), ("The Alexandria National University", "Private")])]
+    from src.common import Audit, write_csv
+    write_csv(tmp_path / "data/interim/ror_universities.csv", rows, columns)
+    write_csv(tmp_path / "data/interim/wikipedia_universities.csv", wiki, wiki_columns)
+    audit = Audit()
+    cleaning.match_universities(Context(tmp_path), audit)
+    matched = {r["name"]: (r["ror_id"], r["status"]) for r in read_rows(tmp_path / "data/interim/university_matching.csv")}
+    assert matched["Mansoura National University"] == ("mans", "accepted")
+    assert matched["Damanhour National University"][1] == "unmatched"
+    assert matched["Alexandria National University"] == ("alex", "accepted")
+    assert matched["The Alexandria National University"][1] == "rejected"
+    assert [r["reject_reason"] for r in audit.rejects] == ["duplicate_wikipedia_entry"]
+
+
+def test_duplicates_keep_every_affiliation_and_are_rejected_with_reason(demo):
+    rejects = read_rows(demo / "data/rejected/rejected_works.csv")
+    assert any(r["reject_reason"].startswith("duplicate_doi; merged into") for r in rejects)
+    works = {w["doi"]: w["work_id"] for w in table(demo, "works")}
+    pairs = {l["university_id"][-2:] for l in table(demo, "work_university") if l["work_id"] == works["10.1234/two"]}
+    assert pairs == {"01", "02"}
+
+
+# ---------------------------------------------------------------- Member 5
+@pytest.mark.parametrize("raw, expected", [
+    ("2024-02-29", ("2024-02-29", 2024, "day")), ({"date-parts": [[2023, 6]]}, ("2023-06", 2023, "month")),
+    ({"date-parts": [[2023]]}, ("2023", 2023, "year")), ("2023-02-29", (None, None, "impossible_calendar_date")),
+    ({"date-parts": [[None]]}, (None, None, "invalid_date_parts")), ("03/04/2024", (None, None, "unrecognised_date_format")),
+    ("2025-01-01T00:30:00+02:00", ("2024-12-31", 2024, "day")), (None, (None, None, "missing_date")),
+])
+def test_parse_date(raw, expected):
+    assert parse_date(raw) == expected
+
+
+def test_year_window():
+    scope = {"min_valid_year": 1950, "start_year": 2023, "end_year": 2025}
+    assert check_year(2024, scope) is None
+    assert check_year(2022, scope) == "year_outside_study_window"
+    assert check_year(1949, scope) == "year_outside_1950_to_now"
+
+
+def test_work_counts_once_per_university_and_egypt_is_not_a_collaborator(demo):
+    links = [(l["work_id"], l["university_id"]) for l in table(demo, "work_university")]
+    assert len(links) == len(set(links)) == 10
+    assert {r["country_code"] for r in table(demo, "work_country")} == {"SA"}
+    assert all((demo / "reports/figures" / f"{n:02d}.png").stat().st_size > 5000 for n in range(1, 7))
+
+
+# ---------------------------------------------------------------- Member 6
+def test_demo_counts_reconcile(demo):
+    assert len(table(demo, "works")) == 8
+    balance = [r["count"] for r in read_rows(demo / "reports/row_count_reconciliation.csv") if r["metric"] == "balance"]
+    assert balance and set(balance) == {"0"}
+
+
+def test_rerun_is_identical(demo, tmp_path):
+    before = {p.name: p.read_bytes() for p in (demo / "data/final").glob("*.csv")}
+    pipeline.run(Context(demo))
+    assert before == {p.name: p.read_bytes() for p in (demo / "data/final").glob("*.csv")}
+
+
+def test_corrupt_raw_stops_the_run(demo, tmp_path):
+    copy = tmp_path / "copy"
+    shutil.copytree(demo, copy)
+    with open(copy / "data/raw/wikipedia/synthetic.html", "ab") as handle:
+        handle.write(b" ")
+    with pytest.raises(SystemExit, match="mismatch"):
+        pipeline.run(Context(copy))
+
+
+def test_failed_validation_keeps_the_previous_release(demo, tmp_path):
+    copy = tmp_path / "copy"
+    shutil.copytree(demo, copy)
+    before = (copy / "data/final/works.csv").read_bytes()
+    path = copy / "data/interim/work_university.csv"
+    path.write_text(path.read_text() + "W-missing,https://ror.org/0aaaaaa01\n")
+    with pytest.raises(SystemExit, match="work_university_foreign_keys"):
+        pipeline.run(Context(copy), only="publish")
+    assert (copy / "data/final/works.csv").read_bytes() == before
+
+
+def test_bad_config_is_refused(tmp_path):
+    write_demo_config(CODE_ROOT / "config.yaml", tmp_path / "config.yaml")
+    text = (tmp_path / "config.yaml").read_text(encoding="utf-8").replace("start_year: 2023", "start_year: 2030")
+    (tmp_path / "config.yaml").write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError):
+        Context(tmp_path)
+
+
+def test_trace_reaches_the_raw_record(demo):
+    from src.provenance import random_keys, trace
+    ctx = Context(demo)
+    for key in random_keys(ctx, 3, seed=7):
+        assert "data/raw/" in trace(ctx, "works", key)
+    for name, key in [("universities", "https://ror.org/0aaaaaa02"), ("university_group_stats", "Public")]:
+        assert "data/raw/" in trace(ctx, name, key)
+
+
+class FakeSources:
+    """Answers like the four public sources, built from the synthetic files."""
+
+    def __init__(self, demo_root):
+        self.headers, self.calls = {}, []
+        self.zip = (demo_root / "data/raw/ror/synthetic.zip").read_bytes()
+        self.html = (demo_root / "data/raw/wikipedia/synthetic.html").read_bytes()
+        self.openalex = files.read_raw_json(demo_root, "data/raw/openalex/synthetic.json.gz")["results"]
+        self.crossref = files.read_raw_json(demo_root, "data/raw/crossref/synthetic.json.gz")["message"]["items"]
+
+    def get(self, url, params=None, timeout=None):
+        self.calls.append(url)
+        params = params or {}
+        response = FakeResponse(200)
+        response.url = url + "?" + "&".join(f"{k}={v}" for k, v in params.items())
+        if "zenodo.org/api" in url:
+            response.body = {"files": [{"key": "v9-ror-data.zip", "links": {"self": "https://zenodo.test/file"}}]}
+        elif url == "https://zenodo.test/file":
+            response.content = self.zip
+            return response
+        elif url.endswith("robots.txt"):
+            response.text = "User-agent: *\nDisallow: /w/"
+        elif "wikipedia.org/wiki" in url:
+            response.content = self.html
+            return response
+        elif "openalex" in url:
+            year = params["filter"].split("publication_year:")[1][:4]
+            found = [w for w in self.openalex if w["publication_date"].startswith(year)]
+            response.body = {"meta": {"count": len(found), "next_cursor": None}, "results": found}
+        else:  # Crossref repeats the same cursor string on every page
+            items = self.crossref if "ror-id:" in params["filter"] and "2024-01-01" in params["filter"] else []
+            if "doi:" in params["filter"]:
+                items = [i for i in self.crossref if f"doi:{i['DOI'].lower()}" in params["filter"]]
+            start = 0 if params.get("cursor", "*") == "*" else 2
+            page = items[start:start + 2] if "cursor" in params else items
+            response.body = {"message": {"items": page, "total-results": len(items), "next-cursor": "same"}}
+        response.content = json.dumps(response.body).encode()
+        return response
+
+
+def test_online_collection_then_offline_run(demo, tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    (root / "docs").mkdir(parents=True)
+    shutil.copyfile(CODE_ROOT / "manual_matches.csv", root / "manual_matches.csv")
+    write_demo_config(CODE_ROOT / "config.yaml", root / "config.yaml")
+    fake = FakeSources(demo)
+    monkeypatch.setenv("CONTACT_EMAIL", "student@example.test")
+    monkeypatch.setenv("OPENALEX_API_KEY", "SECRETKEY")
+    monkeypatch.setattr(pipeline, "HttpClient",
+                        lambda settings, email: HttpClient(settings, email, fake, lambda s: None))
+    assert pipeline.main(["collect", "--root", str(root)]) == 0
+    assert files.verify_manifest(root) == []
+    assert {files.latest_run(root, s)["status"] for s in ("ror", "wikipedia", "openalex", "crossref")} == {"complete"}
+    assert "SECRETKEY" not in (root / "data/raw/MANIFEST.csv").read_text(encoding="utf-8")
+    calls = len(fake.calls)
+    assert pipeline.main(["collect", "--root", str(root)]) == 0  # snapshots are reused, nothing new
+    assert len(fake.calls) == calls
+    assert pipeline.main(["--root", str(root)]) == 0
+    assert len(table(root, "works")) >= 7
+    assert pipeline.main(["collect", "--root", str(root), "--sample", "10"]) == 0
+    assert (root / "sample_run/data/raw/MANIFEST.csv").exists()
