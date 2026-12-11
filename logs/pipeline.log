@@ -1,0 +1,35 @@
+2026-12-11T21:54:09Z INFO raw files verified: 787
+2026-12-11T21:54:09Z INFO stage start parse_ror
+2026-12-11T21:54:14Z INFO parse_ror total=152297 egyptian=293 universities=72
+2026-12-11T21:54:15Z INFO stage end parse_ror
+2026-12-11T21:54:15Z INFO stage start parse_wikipedia
+2026-12-11T21:54:15Z INFO wikipedia rows=111 groups={'Public': 28, 'National': 33, 'Private': 50, 'Unknown': 0}
+2026-12-11T21:54:15Z INFO stage end parse_wikipedia
+2026-12-11T21:54:15Z INFO stage start extract
+2026-12-11T21:54:47Z INFO extract openalex_rows=65056 crossref_rows=5267
+2026-12-11T21:54:48Z INFO stage end extract
+2026-12-11T21:54:48Z INFO stage start clean
+2026-12-11T21:54:48Z INFO matching {'accepted': 67, 'unmatched': 43, 'rejected': 1}
+2026-12-11T21:55:00Z INFO cleaning openalex in=65056 out=65056 rejected=0
+2026-12-11T21:55:00Z INFO cleaning crossref in=5267 out=5208 rejected=59
+2026-12-11T21:55:00Z INFO stage end clean
+2026-12-11T21:55:00Z INFO stage start text
+2026-12-11T21:55:21Z INFO text abstracts=70264 complete=57389 topics=92984
+2026-12-11T21:55:21Z INFO stage end text
+2026-12-11T21:55:21Z INFO stage start integrate
+2026-12-11T21:55:30Z INFO integration both=5190 openalex_only=59866 crossref_only=18
+2026-12-11T21:55:30Z INFO stage end integrate
+2026-12-11T21:55:30Z INFO stage start transform
+2026-12-11T21:55:38Z INFO transform works=65074 rejected_dates=0 university_links=89382
+2026-12-11T21:55:38Z INFO stage end transform
+2026-12-11T21:55:38Z INFO stage start terms
+2026-12-11T21:55:45Z INFO stage end terms
+2026-12-11T21:55:45Z INFO stage start statistics
+2026-12-11T21:55:47Z INFO stage end statistics
+2026-12-11T21:55:47Z INFO stage start figures
+2026-12-11T21:55:58Z INFO stage end figures
+2026-12-11T21:55:58Z INFO stage start profile
+2026-12-11T21:56:06Z INFO stage end profile
+2026-12-11T21:56:06Z INFO stage start publish
+2026-12-11T21:57:11Z INFO published 11 tables to data/final
+2026-12-11T21:57:12Z INFO stage end publish

@@ -1,7 +1,0 @@
-source,source_id,title,abstract_inverted_index,raw_ref
-openalex,W1,Clinical trial using machine learning,"{""research"":[2,0],""data"":[1]}","{""file"":""demo/member3/input/openalex_synthetic.csv"",""locator"":""works/row1""}"
-openalex,W2,Crop irrigation and soil fertility,"{""data"":[0],""science"":[2]}","{""file"":""demo/member3/input/openalex_synthetic.csv"",""locator"":""works/row2""}"
-openalex,W3,Monetary policy notes,,"{""file"":""demo/member3/input/openalex_synthetic.csv"",""locator"":""works/row3""}"
-openalex,W4,Broken index example,"{""data"":[0],""data"":[1]}","{""file"":""demo/member3/input/openalex_synthetic.csv"",""locator"":""works/row4""}"
-openalex,W1,Clinical trial using machine learning,"{""data"":[0],""science"":[1]}","{""file"":""demo/member3/input/openalex_synthetic.csv"",""locator"":""works/row5""}"
-crossref,10.1000/synthetic,Irrigation policy,,"{""file"":""demo/member3/input/openalex_synthetic.csv"",""locator"":""crossref/row1""}"

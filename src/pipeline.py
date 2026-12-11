@@ -1,741 +1,193 @@
+"""One-command pipeline (Member 6).
 
-"""Main orchestration pipeline for Project 23."""
-
+python -m src.pipeline                      offline run from data/raw (default)
+python -m src.pipeline collect --estimate   how many OpenAlex works the scope holds
+python -m src.pipeline collect              online collection
+python -m src.pipeline collect --sample 10  10-record download into sample_run/
+python -m src.pipeline stage clean          re-run one stage from saved files
+python -m src.pipeline trace --random 3     trace final rows back to raw
+python -m src.pipeline demo                 full run on SYNTHETIC data in demo_run/
+"""
 import argparse
+import os
+import shutil
+import sys
 from pathlib import Path
 
-import yaml
-
-
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CONFIG = PROJECT_ROOT / "config.yaml"
-
-STAGES = (
-    "verify_raw",
-    "extract",
-    "clean_and_text",
-    "integrate",
-    "transform",
-    "aggregate_and_visualize",
-    "validate",
-    "publish",
-)
-
-
-def parse_args(argv=None):
-    """Parse command-line arguments."""
-
-    parser = argparse.ArgumentParser(
-        description="Research Output of Egyptian Universities"
-    )
-
-    parser.add_argument(
-        "--config",
-        type=Path,
-        default=DEFAULT_CONFIG,
-        help="Path to the YAML configuration file",
-    )
-
-    parser.add_argument(
-        "--mode",
-        choices=["offline", "online"],
-        default=None,
-        help="Override the configured execution mode",
-    )
-
-    parser.add_argument(
-        "--sample-size",
-        type=int,
-        default=None,
-        help="Collect an isolated sample in online mode",
-    )
-
-    parser.add_argument(
-        "--stage",
-        choices=STAGES,
-        default=None,
-        help="Run a single stage using saved inputs",
-    )
-
-    return parser.parse_args(argv)
-
-
-def load_config(config_path):
-    """Load the project configuration."""
-
-    config_path = Path(config_path)
-
-    if not config_path.is_absolute():
-        config_path = PROJECT_ROOT / config_path
-
-    with config_path.open("r", encoding="utf-8") as file:
-        config = yaml.safe_load(file)
-
-    if not isinstance(config, dict):
-        raise ValueError("Configuration must be a YAML mapping")
-
-    required_sections = (
-        "project",
-        "paths",
-        "sources",
-        "collection",
-        "api",
-        "validation",
-        "pipeline",
-        "logging",
-    )
-
-    for section in required_sections:
-        if not isinstance(config.get(section), dict):
-            raise ValueError(
-                f"Missing or invalid configuration section: {section}"
-            )
-
-    return config
-
-
-
-def resolve_execution_options(args, config):
-    """Resolve CLI overrides and validate execution options."""
-
-    mode = (
-        args.mode
-        if args.mode is not None
-        else config["pipeline"].get("mode", "offline")
-    )
-
-    if mode not in {"offline", "online"}:
-        raise ValueError("Invalid execution mode")
-
-    if args.sample_size is not None:
-        if args.sample_size <= 0:
-            raise ValueError("Sample size must be positive")
-
-    if args.stage is not None:
-        if mode != "offline" or args.sample_size is not None:
-            raise ValueError(
-                "Single-stage execution requires offline mode"
-            )
-
-    return mode, args.sample_size, args.stage
-
-
-
-def initialize_pipeline(config_path):
-    """Load configuration and initialize shared logging."""
-
-    from src.logging_utils import setup_logging, get_logger
-
-    config_path = Path(config_path)
-
-    if not config_path.is_absolute():
-        config_path = PROJECT_ROOT / config_path
-
-    config = load_config(config_path)
-
-    setup_logging(config_path)
-
-    logger = get_logger("pipeline")
-
-    logger.info("Pipeline initialized successfully")
-
-    return config, logger
-
-
-
-ONLINE_STAGES = (
-    "acquire_ror",
-    "acquire_sources",
-) + STAGES
-
-
-def get_execution_plan(mode, sample_size=None, stage=None):
-    """Determine the ordered stages for the selected mode."""
-
-    if sample_size is not None:
-        return ("collect_sample",)
-
-    if stage == "publish":
-        return ("verify_raw", "validate", "publish")
-
-    if stage is not None:
-        return (stage,)
-
-    if mode == "online":
-        return ONLINE_STAGES
-
-    return STAGES
-
-
-def execute_stages(plan, registry, config, logger):
-    """Execute registered stages sequentially."""
-
-    for stage_name in plan:
-        logger.info("Starting stage: %s", stage_name)
-
-        try:
-            handler = registry.get(stage_name)
-
-            if handler is None:
-                raise NotImplementedError(
-                    f"Stage '{stage_name}' is not implemented yet"
-                )
-
-            handler(config)
-
-        except Exception:
-            logger.exception("Stage failed: %s", stage_name)
-            raise
-
-        logger.info("Completed stage: %s", stage_name)
-
-
-
-REQUIRED_SOURCES = (
-    "ror",
-    "openalex",
-    "crossref",
-    "wikipedia",
-)
-
-
-def verify_raw_data(config, project_root=None):
-    """Verify raw snapshots before processing."""
-
-    import pandas as pd
-    from src.validation import check_manifest_integrity
-    from src.logging_utils import get_logger
-
-
-    logger = get_logger("pipeline")
-    root = Path(PROJECT_ROOT if project_root is None else project_root).resolve()
-
-
-    raw_path = (root / config["paths"]["raw"]).resolve()
-    manifest_path = (
-        root / config["paths"]["manifest"]
-    ).resolve()
-
-    if (
-        raw_path != root / "data" / "raw"
-        or manifest_path != raw_path / "MANIFEST.csv"
-    ):
-        raise ValueError(
-            "Unsupported raw or manifest path"
-        )
-
-    if not manifest_path.is_file():
-        raise FileNotFoundError(
-            f"Manifest not found: {manifest_path}"
-        )
-
-    import csv
-
-    with manifest_path.open(encoding="utf-8-sig", newline="") as handle:
-        # Start both parsers at the same record, including when a preface is blank.
-        while True:
-            header_start = handle.tell()
-            line = handle.readline()
-            if not line:
-                raise ValueError("Manifest header cannot be empty")
-            if line.strip():
-                break
-
-        handle.seek(header_start)
-        header = next(csv.reader(handle))
-        if len(header) != len(set(header)):
-            raise ValueError("Duplicate manifest headers")
-
-        handle.seek(header_start)
-        manifest = pd.read_csv(handle, dtype=str, keep_default_na=False)
-
-    results = check_manifest_integrity(
-        manifest, str(root)
-    )
-
-    failed = [result for result in results if not result.passed]
-
-    if not results or failed:
-        failed_names = ", ".join(
-            result.name for result in failed
-        )
-        raise RuntimeError(
-            f"Manifest verification failed: "
-            f"{failed_names or 'No validation results'}"
-        )
-
-    registered_files = manifest["file"].astype(str)
-
-    missing_sources = [
-        source
-        for source in REQUIRED_SOURCES
-        if not registered_files.str.startswith(
-            f"data/raw/{source}/"
-        ).any()
-    ]
-
-    if missing_sources:
-        raise RuntimeError(
-            "Missing required sources: "
-            + ", ".join(missing_sources)
-        )
-
-    logger.info(
-        "Raw data integrity and source coverage verified"
-    )
-
-    return manifest
-
-
-
-# Reserved for future collect_sample integration; isolation is not wired yet.
-SAMPLE_OUTPUT_DIR = PROJECT_ROOT / "demo" / "sample_collection"
-
-
-def validate_mode_config(config, mode, sample_size=None):
-    """Validate configuration requirements for the execution mode."""
-
-    from src.validation import validate_collection_config
-
-    validate_collection_config(config)
-
-    if mode == "offline":
-        if sample_size is not None:
-            raise ValueError(
-                "Sample collection requires online mode"
-            )
+from . import cleaning, collect, files, integration, profiling, scraping, text_processing, transformation
+from . import visualization
+from .api import CollectionError, HttpClient
+from .common import Context, load_env
+from .logging_utils import get_logger, setup_logging
+from .provenance import random_keys, trace
+from .publishing import publish
+
+CODE_ROOT = Path(__file__).resolve().parents[1]
+
+
+def verify_raw(ctx):
+    problems = files.verify_manifest(ctx.root)
+    if problems:
+        raise SystemExit("Raw verification failed:\n  " + "\n  ".join(problems[:20]))
+    get_logger().info("raw files verified: %d", len(files.read_manifest(ctx.root)))
+
+
+def is_synthetic(ctx):
+    return any(files.latest_run(ctx.root, s).get("synthetic") for s in ("ror", "wikipedia", "openalex", "crossref"))
+
+
+STAGES = [
+    ("verify_raw", verify_raw),
+    ("parse_ror", files.parse_ror),
+    ("parse_wikipedia", scraping.parse_wikipedia),
+    ("extract", collect.extract_works),
+    ("clean", cleaning.run_cleaning),
+    ("text", text_processing.build_text_features),
+    ("integrate", integration.integrate),
+    ("transform", transformation.prepare_works),
+    ("terms", text_processing.build_top_terms),
+    ("statistics", transformation.build_statistics),
+    ("figures", lambda ctx: visualization.build_figures(ctx, is_synthetic(ctx))),
+    ("profile", lambda ctx: profiling.build_reports(ctx, is_synthetic(ctx))),
+    ("publish", lambda ctx: publish(ctx, is_synthetic(ctx))),
+]
+
+
+def run(ctx, only=None):
+    verify_raw(ctx)
+    synthetic = is_synthetic(ctx)
+    if synthetic and ctx.root == CODE_ROOT:
+        raise SystemExit("Synthetic data cannot be run in the project root.")
+    for name, function in STAGES[1:]:
+        if only and name != only:
+            continue
+        get_logger().info("stage start %s", name)
+        function(ctx)
+        get_logger().info("stage end %s", name)
+
+
+def run_collection(ctx, args):
+    load_env(ctx.root)
+    sources = args.only or ["ror", "wikipedia", "openalex", "crossref"]
+    email = os.environ.get("CONTACT_EMAIL", "")
+    if "@" not in email:
+        raise SystemExit("Set CONTACT_EMAIL in .env (copy .env.example).")
+    if {"openalex"} & set(sources) and not os.environ.get("OPENALEX_API_KEY"):
+        raise SystemExit("Set OPENALEX_API_KEY in .env (free key: openalex.org/settings/api).")
+    if "wikipedia" in sources and not args.sample and ctx.config["http"]["min_delay_seconds"] < 1:
+        raise ValueError("Wikipedia collection requires http.min_delay_seconds of at least 1")
+    client = HttpClient(ctx.config["http"], email)
+
+    if args.sample:  # defense: download 10 records without touching the official raw data
+        if args.sample > 100:
+            raise SystemExit("--sample is limited to 100 records")
+        sample = Context(ctx.root / "sample_run", ctx.root / "config.yaml")
+        setup_logging(sample.root)
+        sample.interim("").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ctx.interim("ror_universities.csv"), sample.interim("ror_universities.csv"))
+        sample.config["collection"]["crossref_lookup_limit"] = args.sample
+        collect.collect_openalex(sample, client, args.sample)
+        collect.collect_crossref(sample, client, args.sample)
+        get_logger().info("sample saved under sample_run/data/raw, requests=%d", client.requests_made)
         return
 
-    if mode != "online":
-        raise ValueError("Invalid execution mode")
-
-    api = config.get("api")
-    if not isinstance(api, dict):
-        raise ValueError("api configuration must be a mapping")
-    email = api.get("contact_email")
-
-    if not isinstance(email, str) or not email.strip():
-        raise ValueError(
-            "Online mode requires api.contact_email"
-        )
-
-    collection = config["collection"]
-
-    required_settings = (
-        "start_year",
-        "end_year",
-        "work_types",
-        "crossref_strategy",
-    )
-
-    missing = [
-        key
-        for key in required_settings
-        if not collection.get(key)
-    ]
-
-    if missing:
-        raise ValueError(
-            "Missing collection settings: "
-            + ", ".join(missing)
-        )
-
-
-
-def enforce_publication_gate(
-    results,
-    config,
-    dataset_mode,
-    required_check_names,
-):
-    """Stop execution when publication is not authorized."""
-
-    from src.validation import publication_gate
-    from src.logging_utils import get_logger
-
-    logger = get_logger("pipeline")
-
-    allowed, reasons = publication_gate(
-        results,
-        config,
-        dataset_mode,
-        required_check_names,
-    )
-
-    if not allowed:
-        message = "; ".join(reasons)
-        logger.error("Publication blocked: %s", message)
-        raise RuntimeError(
-            f"Publication blocked: {message}"
-        )
-
-    logger.info("Publication gate passed")
-
-
-
-CORE_REQUIRED_CHECKS = frozenset({
-    "works_not_empty",
-    "universities_not_empty",
-    "links_not_empty",
-    "works_required_columns",
-    "universities_required_columns",
-    "links_required_columns",
-    "works_required_values",
-    "unique_work_ids",
-    "valid_doi_format",
-    "unique_non_null_dois",
-    "valid_publication_year",
-    "publication_date_consistency",
-    "valid_citation_counts",
-    "valid_source_presence",
-    "universities_required_values",
-    "unique_university_ids",
-    "unique_ror_ids",
-    "university_identity_consistency",
-    "valid_university_groups",
-    "egyptian_universities_only",
-    "university_has_name",
-    "valid_source_refs",
-    "valid_field_sources",
-    "valid_university_raw_ref",
-    "links_required_values",
-    "unique_work_university_pairs",
-    "valid_work_foreign_keys",
-    "valid_university_foreign_keys",
-})
-
-
-def get_required_core_checks(config):
-    """Return independently defined mandatory core checks."""
-
-    required = set(CORE_REQUIRED_CHECKS)
-
-    required.update({
-        "valid_work_id_type",
-        "valid_university_id_type",
-        "valid_ror_id_type",
-        "valid_link_work_id_type",
-        "valid_link_university_id_type",
-        "valid_founding_year",
-        "valid_doi_type",
-        "valid_title_type",
-        "valid_publication_date_type",
-        "valid_publication_year_type",
-        "valid_work_type_type",
-        "valid_abstract_type",
-        "valid_citation_count_type",
-        "valid_name_ar_type",
-        "valid_name_en_type",
-    })
-
-    if config["collection"].get("work_types") is not None:
-        required.add("valid_work_types")
-
-    return required
-
-
-def validate_core_datasets(
-    works,
-    universities,
-    work_university,
-    config,
-):
-    """Run core validation without publishing datasets."""
-
-    from src.validation import run_validation
-
-    return run_validation(
-        works,
-        universities,
-        work_university,
-        config,
-    )
-
-
-
-ADDITIONAL_REQUIRED_CHECKS = frozenset({
-    "work_country_schema",
-    "work_country_valid_scalar_types",
-    "work_country_required_values",
-    "work_country_unique_keys",
-    "work_country_work_fk",
-    "work_country_valid_countries",
-
-    "work_topic_schema",
-    "work_topic_valid_scalar_types",
-    "work_topic_required_values",
-    "work_topic_unique_keys",
-    "work_topic_work_fk",
-
-    "university_yearly_stats_schema",
-    "university_yearly_stats_valid_scalar_types",
-    "university_yearly_stats_required_values",
-    "university_yearly_stats_unique_keys",
-    "university_yearly_stats_university_fk",
-    "university_yearly_stats_valid_counts",
-    "university_yearly_stats_valid_years",
-
-    "country_collaboration_stats_schema",
-    "country_collaboration_stats_valid_scalar_types",
-    "country_collaboration_stats_required_values",
-    "country_collaboration_stats_unique_keys",
-    "country_collaboration_stats_valid_countries",
-    "country_collaboration_stats_valid_counts",
-
-    "university_group_stats_schema",
-    "university_group_stats_valid_scalar_types",
-    "university_group_stats_required_values",
-    "university_group_stats_unique_keys",
-    "university_group_stats_valid_counts",
-    "university_group_stats_valid_groups",
-
-    "university_top_terms_schema",
-    "university_top_terms_valid_scalar_types",
-    "university_top_terms_required_values",
-    "university_top_terms_unique_keys",
-    "university_top_terms_university_fk",
-    "university_top_terms_valid_frequency",
-    "university_top_terms_positive_frequency",
-})
-
-
-def get_required_dataset_checks(config):
-    """Return mandatory core and additional dataset checks."""
-
-    return (
-        get_required_core_checks(config)
-        | ADDITIONAL_REQUIRED_CHECKS
-    )
-
-
-def validate_candidate_datasets(
-    datasets,
-    config,
-):
-    """Validate candidate datasets without publishing."""
-
-    from src.validation import validate_additional_datasets
-
-    works = datasets["works"]
-    universities = datasets["universities"]
-    work_university = datasets["work_university"]
-
-    results = validate_core_datasets(
-        works,
-        universities,
-        work_university,
-        config,
-    )
-
-    results.extend(
-        validate_additional_datasets(
-            datasets,
-            works,
-            universities,
-            config,
-        )
-    )
-
-    return results
-
-
-REQUIRED_CLEANING_SOURCES = frozenset({"openalex", "crossref"})
-
-
-def reconcile_cleaning_counts(source_counts):
-    """Validate and prepare per-source cleaning metrics."""
-
-    from src.validation import check_row_count_reconciliation
-
-    if not source_counts:
-        raise ValueError("Cleaning counts cannot be empty")
-
-    missing_sources = REQUIRED_CLEANING_SOURCES - set(source_counts)
-    if missing_sources:
-        raise ValueError(
-            "Missing required cleaning sources: "
-            + ", ".join(sorted(missing_sources))
-        )
-
-    results = []
-    records = []
-
-    for source, counts in sorted(source_counts.items()):
-        input_count = counts["input_count"]
-        accepted_count = counts["accepted_count"]
-        rejected_count = counts["rejected_count"]
-
-        result = check_row_count_reconciliation(
-            input_count,
-            accepted_count,
-            rejected_count,
-            name=f"{source}_cleaning_reconciliation",
-        )
-
-        results.append(result)
-
-        for metric, count in (
-            ("input_count", input_count),
-            ("accepted_count", accepted_count),
-            ("rejected_count", rejected_count),
-        ):
-            records.append({
-                "dataset": source,
-                "stage": "cleaning",
-                "metric": metric,
-                "count": count,
-                "notes": result.reason,
-            })
-
-    return results, records
-
-
-
-
-def generate_validation_reports(
-    results,
-    reconciliation_records,
-    output_dir,
-    dataset_mode,
-    config=None,
-):
-    """Generate validation and reconciliation reports."""
-
-    from src.validation import (
-        _resolve_report_path,
-        write_validation_report,
-        write_reconciliation_report,
-    )
-
-    if dataset_mode not in {"real", "synthetic"}:
-        raise ValueError("Invalid dataset mode")
-
-    if not results or not reconciliation_records:
-        raise ValueError("Incomplete validation report inputs")
-
-    reports_dir = None
-    if config is not None:
-        paths = config.get("paths") if isinstance(config, dict) else None
-        reports_setting = paths.get("reports") if isinstance(paths, dict) else None
-        if not isinstance(reports_setting, (str, Path)) or not str(reports_setting).strip():
-            raise ValueError("paths.reports must identify the official reports directory")
-        reports_dir = PROJECT_ROOT / reports_setting
-
-    names = ("validation_report.md", "row_count_reconciliation.csv")
-    destinations = [
-        None if output_dir is None else Path(output_dir) / name for name in names
-    ]
-    validation_path, reconciliation_path = [
-        _resolve_report_path(destination, dataset_mode, name, reports_dir)
-        for destination, name in zip(destinations, names)
-    ]
-
-    write_validation_report(
-        results,
-        output_path=destinations[0],
-        dataset_mode=dataset_mode,
-        official_reports_dir=reports_dir,
-    )
-    write_reconciliation_report(
-        reconciliation_records,
-        output_path=destinations[1],
-        dataset_mode=dataset_mode,
-        official_reports_dir=reports_dir,
-    )
-
-    return validation_path, reconciliation_path
-
-
-
-CONSISTENCY_REQUIRED_CHECKS = frozenset({
-    "university_yearly_stats_consistent_counts",
-    "country_collaboration_stats_consistent_counts",
-})
-
-
-def get_required_validation_checks(config):
-    """Return mandatory dataset and consistency checks."""
-
-    return (
-        get_required_dataset_checks(config)
-        | CONSISTENCY_REQUIRED_CHECKS
-        | {f"{source}_cleaning_reconciliation" for source in REQUIRED_CLEANING_SOURCES}
-    )
-
-
-def run_combined_validation(
-    datasets,
-    source_counts,
-    config,
-):
-    """Combine dataset, aggregate and reconciliation checks."""
-
-    from src.validation import check_aggregate_consistency
-
-    results = validate_candidate_datasets(
-        datasets,
-        config,
-    )
-
-    results.extend(
-        check_aggregate_consistency(
-            datasets,
-            datasets["works"],
-            datasets["work_university"],
-        )
-    )
-
-    reconciliation_results, records = (
-        reconcile_cleaning_counts(source_counts)
-    )
-
-    results.extend(reconciliation_results)
-
-    return results, records
-
+    if "ror" in sources or not ctx.interim("ror_universities.csv").exists():
+        if args.refresh or not has_complete(ctx, "ror"):
+            files.collect_ror(ctx, client)
+        files.parse_ror(ctx)
+    if args.estimate:
+        totals = collect.estimate(ctx, client)
+        per_page = ctx.config["collection"]["openalex_per_page"]
+        for year, total in totals.items():
+            print(f"{year}: {total} works")
+        total = sum(totals.values())
+        print(f"Total {total} works, about {total // per_page + len(totals)} OpenAlex requests.")
+        return
+    if "wikipedia" in sources:
+        scraping.collect_wikipedia(ctx, client)
+    for source, function in (("openalex", collect.collect_openalex), ("crossref", collect.collect_crossref)):
+        if source not in sources:
+            continue
+        if has_complete(ctx, source) and not args.refresh:
+            previous = files.latest_run(ctx.root, source)
+            if previous.get("years") != ctx.years():
+                raise SystemExit(f"{source} raw data covers {previous.get('years')}; use --refresh for a new scope.")
+            get_logger().info("%s: complete snapshot exists, not downloading again", source)
+            continue
+        function(ctx, client)
+    get_logger().info("collection finished, requests=%d", client.requests_made)
+
+
+def has_complete(ctx, source):
+    try:
+        return files.latest_run(ctx.root, source)["status"] == "complete"
+    except FileNotFoundError:
+        return False
 
 
 def main(argv=None):
-    """Run the pipeline from the command line."""
+    parser = argparse.ArgumentParser(prog="python -m src.pipeline", description="Project 23 pipeline")
+    parser.add_argument("command", nargs="?", default="run",
+                        choices=["run", "collect", "stage", "trace", "demo", "import-raw"])
+    parser.add_argument("name", nargs="?", help="stage name for 'stage'")
+    parser.add_argument("--root", default=str(CODE_ROOT), help="project root holding data/ and reports/")
+    parser.add_argument("--only", nargs="+", choices=["ror", "wikipedia", "openalex", "crossref"])
+    parser.add_argument("--estimate", action="store_true")
+    parser.add_argument("--sample", type=int, default=0)
+    parser.add_argument("--refresh", action="store_true", help="download a new snapshot even if one exists")
+    parser.add_argument("--ror-zip")
+    parser.add_argument("--ror-url", default="https://doi.org/10.5281/zenodo.6347574")
+    parser.add_argument("--ror-retrieved", default="")
+    parser.add_argument("--wiki-html")
+    parser.add_argument("--wiki-retrieved", default="")
+    parser.add_argument("--table", default="works")
+    parser.add_argument("--key")
+    parser.add_argument("--random", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=1)
+    args = parser.parse_args(argv)
 
-    args = parse_args(argv)
+    if args.command == "demo":
+        from .demo_data import build_demo
+        root = CODE_ROOT / "demo_run"
+        build_demo(CODE_ROOT, root)
+        setup_logging(root)
+        run(Context(root))
+        return 0
 
+    root = Path(args.root).resolve()
+    ctx = Context(root)
+    if args.command == "trace":
+        keys = random_keys(ctx, args.random, args.seed) if args.random else [args.key]
+        if not keys[0]:
+            parser.error("trace needs --key or --random N")
+        for key in keys:
+            print(trace(ctx, args.table, key), "\n")
+        return 0
+
+    setup_logging(ctx.root)
     try:
-        config, logger = initialize_pipeline(args.config)
-
-        mode, sample_size, stage = resolve_execution_options(
-            args, config
-        )
-
-        validate_mode_config(config, mode, sample_size)
-
-    except (ValueError, OSError, KeyError, TypeError, yaml.YAMLError) as exc:
-        print(f"Configuration error: {exc}")
-        return 2
-
-    logger.info("Execution mode: %s", mode)
-
-    plan = get_execution_plan(
-        mode, sample_size, stage
-    )
-
-    logger.info("Execution plan: %s", " -> ".join(plan))
-
-    registry = {
-        "verify_raw": verify_raw_data,
-    }
-
-    try:
-        execute_stages(plan, registry, config, logger)
-
-    except Exception:
-        logger.error("Pipeline stopped before completion")
+        if args.command == "import-raw":
+            if not (args.ror_zip and args.wiki_html and args.ror_retrieved and args.wiki_retrieved):
+                parser.error("import-raw needs --ror-zip --ror-retrieved --wiki-html --wiki-retrieved")
+            files.import_existing(ctx.root, args.ror_zip, args.ror_url, args.ror_retrieved, args.wiki_html,
+                                  args.wiki_retrieved)
+            files.parse_ror(ctx)
+            scraping.parse_wikipedia(ctx)
+        elif args.command == "collect":
+            run_collection(ctx, args)
+        elif args.command == "stage":
+            names = [name for name, _ in STAGES]
+            if args.name not in names:
+                parser.error(f"stage must be one of: {', '.join(names)}")
+            run(ctx, only=args.name) if args.name != "verify_raw" else verify_raw(ctx)
+        else:
+            run(ctx)
+    except (CollectionError, FileNotFoundError, ValueError) as error:
+        get_logger().error("%s", error)
         return 1
-
-    logger.info("Requested execution completed successfully")
-
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.exit(main())

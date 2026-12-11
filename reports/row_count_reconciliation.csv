@@ -1,0 +1,36 @@
+dataset,stage,metric,count,notes
+ror,raw,records,152297,
+ror,extract,indexed,152297,
+ror,extract,outside_egypt,152004,retained in the country index
+ror,extract,balance,0,manifest - indexed ROR IDs
+ror,scope,egyptian,293,
+ror,scope,selected,72,
+ror,scope,rejected,221,
+ror,scope,balance,0,Egyptian - selected - rejected
+openalex,raw,records,65056,
+openalex,extract,records,65056,
+openalex,clean,accepted,65056,
+openalex,clean,rejected,0,includes duplicates and eligibility
+openalex,extract,balance,0,raw - extracted
+openalex,clean,balance,0,extracted - accepted - rejected
+crossref,raw,records,5267,
+crossref,extract,records,5267,
+crossref,clean,accepted,5208,
+crossref,clean,rejected,59,includes duplicates and eligibility
+crossref,extract,balance,0,raw - extracted
+crossref,clean,balance,0,extracted - accepted - rejected
+works,integrate,works,65074,
+works,integrate,merged_pairs,5190,one work from two accepted records
+works,integrate,balance,0,accepted - pairs - works
+works,dates,rejected,0,
+works,final,works,65074,
+works,final,balance,0,works - rejected - final
+wikipedia,raw,records,111,
+wikipedia,extract,balance,0,recorded parsed rows - offline parsed rows
+wikipedia,match,accepted,67,
+wikipedia,match,needs_review,0,
+wikipedia,match,unmatched,43,
+wikipedia,match,rejected,1,
+wikipedia,match,balance,0,parsed - decisions
+wikipedia,reject_log,balance,0,rejected decisions - saved rejected rows
+universities,final,records,72,

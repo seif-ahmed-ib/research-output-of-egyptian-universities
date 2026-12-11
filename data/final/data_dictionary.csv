@@ -1,0 +1,48 @@
+table_name,column_name,description,data_type,nullable,allowed_values,example,source,is_primary_key,is_foreign_key,transformation_rule
+works,work_id,Stable work identifier,text,no,W-<16 hex>,W-e4208c84023558d9,pipeline,yes,no,"SHA-1 of DOI, else of source and source ID"
+works,doi,Normalized DOI,text,yes,10.x/y,10.1001/jama.2025.21712,"OpenAlex, Crossref",no,no,"prefix removed, lowercase, regex checked"
+works,title,Work title,text,yes,,Trends and Prevalence of the Metabolic Syndrome Among US Adults,OpenAlex then Crossref,no,no,HTML tags and extra spaces removed
+works,publication_date,Publication date at its real precision,text,no,YYYY[-MM[-DD]],2025-12-11,OpenAlex then Crossref,no,no,no invented month or day
+works,publication_year,Publication year,integer,no,inside config window,2025,derived,no,no,year of publication_date
+works,date_precision,Precision of the date,text,no,year|month|day,day,derived,no,no,number of date parts
+works,work_type,Type of work,text,no,config work_types,article,OpenAlex then Crossref,no,no,journal-article mapped to article
+works,abstract,Abstract text,text,yes,,This cross-sectional study examined changes in metabolic syndrome prevalence amo,"OpenAlex, Crossref",no,no,rebuilt from word positions; complete preferred
+works,citation_count,Citations at retrieval time,integer,yes,>= 0,27,OpenAlex then Crossref,no,no,never summed across sources
+works,source_presence,Result of the DOI merge,text,no,both|openalex_only|crossref_only,openalex_only,derived,no,no,outer merge indicator
+works,source_refs,Raw records behind the row,JSON list,no,,"[{""raw_ref"":""data/raw/openalex/works_2025_g1_p00022__20261210T184545Z.json.gz#/r",pipeline,no,no,includes merged duplicates
+works,field_sources,Which source gave each field,JSON object,no,,"{""abstract_inverted_index"":""openalex"",""authorships"":""openalex"",""citation_count"":",pipeline,no,no,field priority
+works,topics,OpenAlex topics (native),JSON list,no,,"[""Diabetes, Cardiovascular Risks, and Lipoproteins"",""Obesity, Physical Activity,",OpenAlex,no,no,kept apart from keyword topics
+universities,university_id,University identifier (equals ROR ID),text,no,ROR URL,https://ror.org/0019h0z47,ROR,yes,no,
+universities,ror_id,ROR ID,text,no,ROR URL,https://ror.org/0019h0z47,ROR,no,no,
+universities,name_ar,Arabic name,text,yes,,جامعة العلمين,ROR or sourced official name,no,no,ROR first; see university_arabic_names.csv and row change log for enrichment
+universities,name_en,English name,text,no,,AlAlamein International University,ROR,no,no,ROR display name
+universities,founding_year,Founding year,integer,yes,900..now,2020,Wikipedia then ROR,no,no,
+universities,university_group,Group from the Wikipedia section,text,no,Public|National|Private|Unknown,National,Wikipedia,no,no,accepted name match only
+universities,country_code,Country,text,no,EG,EG,ROR,no,no,
+universities,raw_ref,Raw records behind the row,JSON list,no,,"[""data/raw/ror/v2.16-2026-11-19-ror-data.zip#ror:https://ror.org/0019h0z47"",""dat",pipeline,no,no,
+work_university,work_id,Work,text,no,,W-e4208c84023558d9,derived,yes,yes: works.work_id,one pair per work and university
+work_university,university_id,Affiliated university,text,no,,https://ror.org/02m82p074,"OpenAlex, Crossref",yes,yes: universities.university_id,matched by ROR ID only
+work_country,work_id,Work,text,no,,W-e4208c84023558d9,derived,yes,yes: works.work_id,
+work_country,country_code,Foreign collaboration source code,text,no,Two letters including ISO alpha-2 and user-assigned XK; EG excluded,US,"OpenAlex, ROR",yes,no,once per work; validates shape rather than ISO membership
+work_topic,work_id,Work,text,no,,W-e4208c84023558d9,derived,yes,yes: works.work_id,
+work_topic,topic,Keyword topic,text,no,config topics or Unknown,Unknown,derived,yes,no,whole-word keyword lists
+university_yearly_stats,university_id,University,text,no,,https://ror.org/0019h0z47,derived,yes,yes: universities.university_id,
+university_yearly_stats,publication_year,Year,integer,no,,2025,derived,yes,no,
+university_yearly_stats,works,Distinct works,integer,no,>= 0,101,derived,no,no,zero only for fully collected years
+country_collaboration_stats,country_code,Foreign collaboration source code,text,no,See work_country.country_code,SA,derived,yes,no,
+country_collaboration_stats,works,Distinct works,integer,no,>= 1,12129,derived,no,no,
+university_group_stats,group,University group,text,no,Public|National|Private|Unknown,Public,derived,yes,no,
+university_group_stats,works,Distinct works in the group,integer,no,>= 0,61527,derived,no,no,a work counts once per group
+university_top_terms,university_id,University,text,no,,https://ror.org/0019h0z47,derived,yes,yes: universities.university_id,
+university_top_terms,term,Frequent abstract term,text,no,,potential,derived,yes,no,stopwords removed
+university_top_terms,frequency,Occurrences,integer,no,>= 1,37,derived,no,no,each work once per university
+row_lineage,table_name,Final table (links and statistics trace through works and universities),text,no,,works,pipeline,no,no,
+row_lineage,row_key,work_id or university_id,text,no,,W-e4208c84023558d9,pipeline,no,no,
+row_lineage,source,Source name,text,no,,openalex,pipeline,no,no,
+row_lineage,source_id,ID in the source,text,no,,https://openalex.org/W4417246826,pipeline,no,no,
+row_lineage,raw_ref,Raw file and position,text,no,,data/raw/openalex/works_2025_g1_p00022__20261210T184545Z.json.gz#/results/23,pipeline,no,no,
+row_lineage,doi,DOI of the work,text,yes,,10.1001/jama.2025.21712,pipeline,no,no,
+row_lineage,ror_id,ROR ID,text,yes,,https://ror.org/0019h0z47,pipeline,no,no,
+row_lineage,change_ids,Rows of reports/row_change_log.csv,text,no,,"[""C0002124""]",pipeline,no,no,
+row_lineage,integration_rule,How the record joined the row,text,no,,single source,pipeline,no,no,
+row_lineage,field_names,Fields taken from this record,text,no,,"[""abstract_inverted_index"",""authorships"",""citation_count"",""doi"",""publisher"",""raw",pipeline,no,no,

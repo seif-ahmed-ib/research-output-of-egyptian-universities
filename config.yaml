@@ -1,63 +1,65 @@
+# Project 23 - Research Output of Egyptian Universities
+# Every setting that changes results lives here.
 project:
-  number: 23
-  name: Research Output of Egyptian Universities
-  team_number: null
-  instructor_parameter: null
-  python_version: "3.11"
+  team_number: "XX"
+  version: "1.0.0"
 
-paths:
-  raw: data/raw
-  interim: data/interim
-  rejected: data/rejected
-  final: data/final
-  manifest: data/raw/MANIFEST.csv
-  reports: reports
-  figures: reports/figures
-  logs: logs
+scope:
+  # Closed publication-year window. Collection and validation use the same window.
+  start_year: 2025
+  end_year: 2025
+  min_valid_year: 1950
+  work_types: [article, review]
 
 sources:
-  ror:
-    url: https://zenodo.org/communities/ror-data
-    version: null
-  openalex:
-    url: https://api.openalex.org
-  crossref:
-    url: https://api.crossref.org
-  wikipedia:
-    url: https://en.wikipedia.org/wiki/List_of_universities_in_Egypt
+  ror_record_url: "https://zenodo.org/api/records/6347574"
+  ror_local_file: ""        # optional: path to an already downloaded ROR zip
+  wikipedia_url: "https://en.wikipedia.org/wiki/List_of_universities_in_Egypt"
+  openalex_url: "https://api.openalex.org/works"
+  crossref_url: "https://api.crossref.org/works"
+
+http:
+  timeout_seconds: 60
+  max_retries: 5
+  backoff_seconds: 2
+  min_delay_seconds: 1.0
+  max_requests: 6000        # hard cap for one collect command
 
 collection:
-  start_year: null
-  end_year: null
-  work_types: null
-  crossref_strategy: null
-  source_priority: null
+  openalex_per_page: 100
+  crossref_rows: 100
+  crossref_ror_chunk: 25        # RORs per independent Crossref query
+  crossref_lookup_batch: 40     # DOIs per lookup request
+  crossref_lookup_limit: 5000   # 0 = look up every OpenAlex DOI
 
-api:
-  contact_email: null
-  timeout_seconds: 30
-  max_retries: 3
-  backoff_seconds: 2
-  rate_limit: null
-
-scraping:
-  delay_seconds: 1
-  use_cache: true
+universities:
+  name_keywords: ["university", "université", "جامعة", "جامعه"]
+  include_ror_ids: []           # reviewed additions
+  exclude_ror_ids: []           # reviewed removals
+  arabic_names_file: "university_arabic_names.csv"  # offline, sourced labels for missing ROR Arabic names
 
 matching:
   fuzzy_threshold: 90
-  minimum_score_margin: 5
+  min_margin: 5
+  review_floor: 75
+  # A name holding one of these words is never fuzzy-accepted against a name without it.
+  distinguishing_words: [national, private, technological, international, american, german, british, french, japanese]
+  manual_decisions_file: "manual_matches.csv"
 
-validation:
-  min_publication_year: 1950
-  minimum_checks: 8
-  stop_on_critical_failure: true
+text:
+  min_token_length: 3
+  top_terms: 15
+  topics:
+    Medicine: [medical, medicine, patient, patients, clinical, disease, cancer, therapy, surgery, hospital, nursing, pharmaceutical, drug, diagnosis, covid]
+    Engineering: [engineering, structural, mechanical, concrete, turbine, antenna, circuit, manufacturing, control system, power system]
+    Computer Science: [algorithm, software, machine learning, neural network, computer, internet of things, cybersecurity, data mining, deep learning]
+    Agriculture: [agriculture, agricultural, crop, soil, plant, irrigation, wheat, poultry, livestock, fertilizer]
+    Chemistry: [chemical, chemistry, synthesis, catalyst, molecular docking, compound, polymer, nanoparticles, spectroscopy]
+    Physics: [physics, quantum, optical, photon, plasma, magnetic field, semiconductor, nuclear]
+    Education: [education, students, teaching, learning outcomes, curriculum, university students]
+    Environment: [environment, environmental, pollution, climate, wastewater, water quality, sustainability, emissions]
+    Economics: [economic, economics, finance, financial, market, trade, investment, banking]
 
-pipeline:
-  mode: offline
-  sample_size: 10
-
-logging:
-  level: INFO
-  timezone: UTC
-  file: logs/pipeline.log
+visualization:
+  top_universities: 6
+  top_countries: 15

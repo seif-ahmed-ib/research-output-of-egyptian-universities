@@ -1,2 +1,0 @@
-file,source_url,retrieved_at_utc,sha256,rows,notes
-data/raw/wikipedia/list_of_universities_in_egypt__20261201T183447Z.html,https://en.wikipedia.org/wiki/List_of_universities_in_Egypt,2026-12-01T18:34:47Z,e26dfae4b41af27d3d99aacfde60282a82da0c27dc4ba41dd247fe35bc46cd70,111,scraper=Member3; rows=raw extracted occurrences before cleaning; provenance=downloaded

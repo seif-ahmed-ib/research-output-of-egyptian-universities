@@ -1,0 +1,13 @@
+step,column,rule,rows_affected,before_example,after_example
+clean,doi,"DOI normalized (prefix removed, lowercase, format checked)",64469,https://doi.org/10.1016/s0140-6736(25)00355-1,10.1016/s0140-6736(25)00355-1
+clean,title,HTML tags and extra spaces removed,230,<Advanced Energy Generation Division>Advanced Energy Research Section,Advanced Energy Research Section
+clean,work_type,work type mapped to the shared vocabulary,5266,journal-article,article
+deduplicate,(row),duplicate_source_id,54,data/raw/crossref/ror_2025_g1_p00001__20261210T190415Z.json.gz#/message/items/0,moved to data/rejected
+eligibility,(row),no_verified_egyptian_university_author_affiliation,5,data/raw/crossref/ror_2025_g1_p00001__20261210T190415Z.json.gz#/message/items/20,moved to data/rejected
+enrich,name_ar,Institutional publication labels the identity in Arabic and English. The Supreme Council of Universities corroborates the Arabic name. Source: https://sphinx.edu.eg/Uploads/56b83bb5-afaa-4c04-bbef-73c61e28fc3a_3.pdf#page=3 (retrieved 2026-12-11),1,,جامعة سفنكس
+enrich,name_ar,Official Arabic homepage identifies Alexandria National University and ANU. Source: https://anu.edu.eg/?locale=ar (retrieved 2026-12-11),1,,جامعة الإسكندرية الأهلية
+enrich,name_ar,Official hospital homepage identifies the hospital system separately from Assiut University itself. Source: https://aun.edu.eg/hospitals/ar (retrieved 2026-12-11),1,,مستشفيات جامعة أسيوط
+enrich,name_ar,Official institutional homepage identifies Horus University in both languages. Source: https://horus.edu.eg/ (retrieved 2026-12-11),1,,جامعة حورس - مصر
+enrich,name_ar,Official university portal uses the Arabic name. Source: https://www.azu.edu.eg/ (retrieved 2026-12-11),1,,جامعة الأزهر
+enrich,name_ar,The Ministry list republished by Ain Shams University explicitly identifies the administrative capital institution as GIU. The institutional domain is giu-uni.de. Source: https://www.asu.edu.eg/ar/7966/news (retrieved 2026-12-11),1,,الجامعة الألمانية الدولية
+match,(row),duplicate_wikipedia_entry,1,data/raw/wikipedia/list_of_universities_in_egypt__20261201T183447Z.html#table[2]/row[17],moved to data/rejected

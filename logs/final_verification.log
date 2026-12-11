@@ -1,0 +1,142 @@
+2026-12-11T22:13:41Z Project 23 completion verification
+Authoritative workspace: Project23_Data Wrangling. Runtime: .venv\Scripts\python.exe 3.11.9.
+Pinned versions: beautifulsoup4==4.15.0, lxml==6.1.3, matplotlib==3.11.2, numpy==2.3.5, openpyxl==3.1.5, pandas==3.0.5, pytest==9.1.1, PyYAML==6.0.3, requests==2.34.2
+Command: .venv\Scripts\python.exe -m pip check
+No broken requirements found.
+
+Fresh-copy command: .venv\Scripts\python.exe -m src.pipeline
+Isolated raw-only copy with current source, config, approved matches and official-name evidence. No preexisting interim/final outputs.
+An audit hook blocked socket calls and subprocess starts. DNS probe raised PermissionError before replay.
+2026-12-11T21:54:09Z INFO raw files verified: 787
+2026-12-11T21:54:09Z INFO stage start parse_ror
+2026-12-11T21:54:14Z INFO parse_ror total=152297 egyptian=293 universities=72
+2026-12-11T21:54:15Z INFO stage end parse_ror
+2026-12-11T21:54:15Z INFO stage start parse_wikipedia
+2026-12-11T21:54:15Z INFO wikipedia rows=111 groups={'Public': 28, 'National': 33, 'Private': 50, 'Unknown': 0}
+2026-12-11T21:54:15Z INFO stage end parse_wikipedia
+2026-12-11T21:54:15Z INFO stage start extract
+2026-12-11T21:54:47Z INFO extract openalex_rows=65056 crossref_rows=5267
+2026-12-11T21:54:48Z INFO stage end extract
+2026-12-11T21:54:48Z INFO stage start clean
+2026-12-11T21:54:48Z INFO matching {'accepted': 67, 'unmatched': 43, 'rejected': 1}
+2026-12-11T21:55:00Z INFO cleaning openalex in=65056 out=65056 rejected=0
+2026-12-11T21:55:00Z INFO cleaning crossref in=5267 out=5208 rejected=59
+2026-12-11T21:55:00Z INFO stage end clean
+2026-12-11T21:55:00Z INFO stage start text
+2026-12-11T21:55:21Z INFO text abstracts=70264 complete=57389 topics=92984
+2026-12-11T21:55:21Z INFO stage end text
+2026-12-11T21:55:21Z INFO stage start integrate
+2026-12-11T21:55:30Z INFO integration both=5190 openalex_only=59866 crossref_only=18
+2026-12-11T21:55:30Z INFO stage end integrate
+2026-12-11T21:55:30Z INFO stage start transform
+2026-12-11T21:55:38Z INFO transform works=65074 rejected_dates=0 university_links=89382
+2026-12-11T21:55:38Z INFO stage end transform
+2026-12-11T21:55:38Z INFO stage start terms
+2026-12-11T21:55:45Z INFO stage end terms
+2026-12-11T21:55:45Z INFO stage start statistics
+2026-12-11T21:55:47Z INFO stage end statistics
+2026-12-11T21:55:47Z INFO stage start figures
+2026-12-11T21:55:58Z INFO stage end figures
+2026-12-11T21:55:58Z INFO stage start profile
+2026-12-11T21:56:06Z INFO stage end profile
+2026-12-11T21:56:06Z INFO stage start publish
+2026-12-11T21:57:11Z INFO published 11 tables to data/final
+2026-12-11T21:57:12Z INFO stage end publish
+
+Independent verification
+PASS original raw equals isolated replay | 789 files including manifest and marker
+PASS raw_files_match_manifest | 787 registered; SHA mismatches 0; sources {'ror': 1, '_runs': 4, 'wikipedia': 1, 'openalex': 651, 'crossref': 130}; UTC=True; credential query keys=0
+COLLECTION crossref complete files=130 manifest_rows=5267
+COLLECTION openalex complete files=651 manifest_rows=65056
+COLLECTION ror complete files=1 manifest_rows=152297
+COLLECTION wikipedia complete files=1 manifest_rows=111
+PASS collection_runs_complete and real_data | four complete real records
+PASS release table inventory | 11 CSVs
+PASS release bytes country_collaboration_stats.csv | 186 rows x 2 columns; unchanged
+PASS release bytes data_dictionary.csv | 47 rows x 11 columns; changed
+PASS release bytes row_lineage.csv | 70457 rows x 10 columns; changed
+PASS release bytes universities.csv | 72 rows x 8 columns; changed
+PASS release bytes university_group_stats.csv | 4 rows x 2 columns; changed
+PASS release bytes university_top_terms.csv | 1080 rows x 3 columns; unchanged
+PASS release bytes university_yearly_stats.csv | 72 rows x 3 columns; unchanged
+PASS release bytes work_country.csv | 54625 rows x 2 columns; unchanged
+PASS release bytes work_topic.csv | 86802 rows x 2 columns; unchanged
+PASS release bytes work_university.csv | 89382 rows x 2 columns; unchanged
+PASS release bytes works.csv | 65074 rows x 13 columns; unchanged
+PASS dataset_not_empty | works=65074, universities=72, links=89382
+PASS work_id_unique | duplicate/blank=0
+PASS doi_valid_and_unique | nonempty=64487 blank=587
+PASS publication_year_in_range | bad=0; years=[2025]
+PASS citation_count_non_negative | bad=0
+PASS work_type_allowed | bad=0
+PASS source_presence_valid | {'openalex_only': 59866, 'both': 5190, 'crossref_only': 18}
+PASS university_id_unique_and_ror | 72 ROR keys
+PASS university_group_allowed and groups_detected_on_wikipedia | {'National': 11, 'Private': 30, 'Unknown': 5, 'Public': 26}
+PASS work_university_pair_unique | 89382
+PASS work_university_foreign_keys | 89382
+PASS work_country_valid | 54625
+PASS work_topic_valid | 86802
+PASS statistics_recompute | yearly 72, foreign partners 186, group distinct counts {'National': 2003, 'Public': 61527, 'Private': 7860, 'Unknown': 839}
+PASS source_refs_present | missing=0
+PASS data_dictionary_complete | 47 exact field definitions
+PASS six_figures_exist | six valid signatures
+PASS independent openalex reconciliation | 65056 -> 65056 -> 65056
+PASS independent crossref reconciliation | 5267 -> 5267 -> 5208
+PASS row_counts_reconcile and independent DOI overlap | 11 balances; independently matched DOI count 5190
+PASS text and source contributor join cardinality | mapping 70264, distinct abstracts 70264, distinct tagged keys 70264, contributor keys without abstract row 0
+PASS lineage_complete_and_resolvable | 70457 rows; 70457 unique refs; broken 0; missing change IDs 0
+PASS Figure 05 counts | 65056 before and 65056 after, identical numeric frequencies
+PASS saved validation | 23 checks, zero failures
+PASS approved matching | {'accepted': 67, 'unmatched': 43, 'rejected': 1}
+PASS sourced Arabic enrichment | 6 names, 6 sourced changes
+PASS country code documentation | nine XK links, EG excluded
+PASS auxiliary join evidence | 8 measured keyed operations
+GROUP DELTA {'Public': 0, 'National': 0, 'Private': 138, 'Unknown': -187}
+RESULT 0 failed []
+Adopted release matches all 11 independently verified replay CSVs. Previous output was preserved in the audit workspace.
+
+Command: .venv\Scripts\python.exe -m pytest -q
+Only cache writes were disabled by PYTEST_ADDOPTS.
+...............................................................          [100%]
+63 passed in 12.90s
+
+Command: .venv\Scripts\python.exe -m pytest -q -k "controlled_acquisition_demo or robots_disallow"
+..                                                                       [100%]
+2 passed, 61 deselected in 2.55s
+The controlled transport and clock were simulated. No live credentialed collection occurred.
+
+Trace commands run with .venv\Scripts\python.exe -m src.pipeline. Only identifiers, raw pointers and changes are printed below.
+trace --random 3 --seed 5
+ "work_id": "W-9056fed0c256bb1b",
+--- openalex | data/raw/openalex/works_2025_g1_p00525__20261210T185954Z.json.gz#/results/14 ---
+  change C0052297 doi: 'https://doi.org/10.21608/jdl.2025.414330.1581' -> '10.21608/jdl.2025.414330.1581' (DOI normalized (prefix removed, lowercase, format checked)) 
+ "work_id": "W-3ef4cb7f0ac4acfb",
+--- openalex | data/raw/openalex/works_2025_g1_p00169__20261210T185011Z.json.gz#/results/29 ---
+  change C0016815 doi: 'https://doi.org/10.1038/s41598-025-31381-8' -> '10.1038/s41598-025-31381-8' (DOI normalized (prefix removed, lowercase, format checked)) 
+ "work_id": "W-52579a864058ec8f",
+--- openalex | data/raw/openalex/works_2025_g1_p00520__20261210T185945Z.json.gz#/results/3 ---
+  change C0051786 doi: 'https://doi.org/10.21608/mkdaf.2025.374180.1219' -> '10.21608/mkdaf.2025.374180.1219' (DOI normalized (prefix removed, lowercase, format checked)) 
+
+trace --key W-c0938466442b6d49
+ "work_id": "W-c0938466442b6d49",
+--- crossref | data/raw/crossref/lookup_b00088__20261210T190737Z.json.gz#/message/items/25 ---
+  change C0068427 work_type: 'journal-article' -> 'article' (work type mapped to the shared vocabulary)
+--- openalex | data/raw/openalex/works_2025_g1_p00225__20261210T185142Z.json.gz#/results/15 ---
+  change C0022385 doi: 'https://doi.org/10.1001/jamanetworkopen.2025.38385' -> '10.1001/jamanetworkopen.2025.38385' (DOI normalized (prefix removed, lowercase, format checked)) 
+
+Chrome verification
+Ready in 2.33s | http://127.0.0.1:8796/ | Ctrl+C to stop
+Passed all ten navigation links.
+Capture 08-compliance-1920x1080 1920x1080
+Capture 09-demonstrations-1920x1080 1920x1080
+Capture 10-official-figures-1920x1080 1920x1080
+Capture 11-defense-1920x1080 1920x1080
+Capture 12-ingestion-1366x768 1366x768
+Capture 13-overview-1366x768 1366x768
+PASS browser with missing optional evidence: core overview remains available.
+{"browser":"158.0.8127.108","errors":[],"foreign":[]}
+PASS current release and evidence GUI in Chromium.
+A4 print check: three pages with all eight ordered README sections.
+Cover sheet: Project 23 checkbox selected. Poppler rendering difference confined to the checkbox region; page text identical.
+Checklist evidence: {"VERIFIED PASS": 99, "PARTIAL": 1, "NOT APPLICABLE": 1, "NOT VERIFIED": 8}
+External checks remain in docs/FINAL_SUBMISSION_CHECKLIST.md. No Git publication occurred.

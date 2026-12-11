@@ -1,4 +1,0 @@
-name,founding_year,group,section,source_url,raw_ref
-Example University A,1908,Public,Public universities,https://en.wikipedia.org/wiki/Example_University_A,"{""file"":""demo/member3/input/wikipedia_synthetic.html"",""locator"":""table1/row1""}"
-Example University B,,Public,Public universities,https://en.wikipedia.org/wiki/List_of_universities_in_Egypt,"{""file"":""demo/member3/input/wikipedia_synthetic.html"",""locator"":""table1/row2""}"
-Example Private University,,Private,Cairo,https://en.wikipedia.org/wiki/List_of_universities_in_Egypt,"{""file"":""demo/member3/input/wikipedia_synthetic.html"",""locator"":""table2/row1""}"
