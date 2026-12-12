@@ -43,31 +43,37 @@ countries? Universities are listed with their official Arabic and English names.
 Details: [reports/source_evaluation.md](reports/source_evaluation.md). Collection status: openalex: complete; crossref: complete; ror: complete; wikipedia: complete.
 First recorded retrieval (UTC): 2026-11-29T15:48:14Z. For the historically imported ROR snapshot, the recorded timestamp is an estimate; see [source acquisition evidence](docs/SOURCE_ACQUISITION_EVIDENCE.md).
 
-### Pipeline Architecture
+## Pipeline Architecture
 
 ```mermaid
 flowchart TD
-    ROR[ROR registry] --> RAW[Raw snapshots and manifest]
-    WIKI[Wikipedia HTML] --> RAW
-    OA[OpenAlex API] --> RAW
-    CR[Crossref API] --> RAW
-    RAW --> VERIFY[Verify SHA-256 and parse sources]
-    VERIFY --> EXTRACT[Extract nested records]
-    EXTRACT --> CLEAN[Clean and match]
-    CLEAN --> TEXT[Dates and text processing]
-    TEXT --> JOIN[DOI integration]
-    JOIN --> TRANS[Transform and aggregate]
-    TRANS --> FIG[Statistics, figures and profiling]
-    FIG --> VAL[Validate and publish]
-    VAL --> OUT[Final CSV tables and reports]
-    OUT --> GUI[Egyptian Research Atlas]
+    ROR[ROR] --> COL[Data Collection]
+    OA[OpenAlex] --> COL
+    CR[Crossref] --> COL
+    WIKI[Wikipedia] --> COL
+
+    COL --> RAW[Raw Data Snapshots]
+    RAW --> TXT[Text Processing]
+    RAW --> CLEAN[Data Cleaning]
+    TXT --> INT[Data Integration]
+    CLEAN --> INT
+    INT --> TRANS[Transformation]
+    TRANS --> VAL[Validation]
+    VAL --> PUB[Publishing]
+    PUB --> OUT[Final Datasets and Reports]
+
     classDef source fill:#142D3A,stroke:#53C5BA,color:#F1F5F9
     classDef stage fill:#1E293B,stroke:#64748B,color:#F1F5F9
     classDef output fill:#263B38,stroke:#D4B478,color:#F1F5F9
-    class ROR,WIKI,OA,CR source
-    class RAW,VERIFY,EXTRACT,CLEAN,TEXT,JOIN,TRANS,FIG,VAL stage
-    class OUT,GUI output
+
+    class ROR,OA,CR,WIKI source
+    class COL,RAW,TXT,CLEAN,INT,TRANS,VAL stage
+    class PUB,OUT output
 ```
+
+The diagram represents the planned high-level workflow.
+Detailed stage dependencies are defined in the team plan
+and shared data contracts.
 
 ### Technology Stack
 
