@@ -12,6 +12,7 @@ from threading import Lock
 from src.integration import PRIORITY
 from src.provenance import RawReader
 from .evidence import Evidence
+from .research import Research
 
 
 FIGURES = {
@@ -82,7 +83,7 @@ def link_counts(links):
     return Counter(value for values in links.values() for value in values)
 
 
-class Atlas(Evidence):
+class Atlas(Evidence, Research):
     def __init__(self, root):
         self.root = root
         self.final = root / "data/final"

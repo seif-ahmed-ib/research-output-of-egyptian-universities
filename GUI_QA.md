@@ -26,3 +26,31 @@ The authoritative release was tested using `.venv\Scripts\python.exe`, Python 3.
 - [Research overview, 1366×768](gui_screenshots/13-overview-1366x768.png)
 
 The GUI-only ZIP includes the interface, launcher and read-only reference documents. It uses the project’s existing source modules, generated outputs, raw data and local environment. See [the complete verification log](logs/final_verification.log) for computational-release evidence.
+
+## Atlas 2.0 redesign acceptance
+
+| Check | Result |
+|---|---|
+| Automated tests | 65 passed. New endpoint tests reconstruct university work sets and compare them with comparison, shared-record and network responses. Topic tests derive counts from the released bridge CSV and verify filtered drill-down and all 24 prepared journey stages. |
+| Data integrity | SHA-256 comparison found zero added, removed or changed files across 841 paths under data, including raw, intermediate, rejected and final data. |
+| Browser navigation | Chrome opened the research and evidence views. The comparison preset and shared-publication drill-down worked. The collaboration graph rendered, the topic explorer loaded and the builder exported a CSV. |
+| Prepared defense material | Chrome opened all three journey examples and traversed all eight stages in each. All 18 default lab demonstrations, six team views and six official gallery entries loaded. The gallery enlargement was exercised. |
+| Offline and credentials | Browser requests outside the local Atlas origin were blocked in QA. The existing allowlist tests denied direct access to the environment and configuration files and refused traversal through evidence endpoints. |
+| Raw integrity shortcuts | Chrome independently displayed matching expected and actual hashes for the prepared ROR, Wikipedia, OpenAlex and Crossref files. |
+| Presentation | Chrome entered and left fullscreen and traversed all eight guided stops with mouse clicks, including Restart. |
+| Captures | [1920×1080 university comparison](gui_screenshots/atlas2-comparison-1920x1080.png) and [1366×768 collaboration network](gui_screenshots/atlas2-network-1366x768.png). |
+
+### Interpretation and coverage
+
+The dataset represents 2025. University terms are available at university level. Topic-specific terms would require a separately defined and validated term calculation. Journey evidence depends on retained source and intermediate records. The journey displays the available evidence for each stage. Some lab exercises are educational examples with references to the related production operation. Alternate prepared inputs are provided for selected operations. The exhaustive browser lab pass covered default inputs. The six member views use the saved defense guide and the academic compliance views retain the existing evidence and outstanding requirements.
+
+### Changed-file inventory
+
+| Change | Paths |
+|---|---|
+| Updated server and GUI | dashboard.py, gui/app.js, gui/atlas_data.py, gui/evidence-ui.js, gui/evidence.py, gui/index.html, gui/styles.css |
+| Added analytics | gui/research.py, gui/research-ui.js |
+| Updated tests and guides | tests/test_atlas.py, GUI_README_AR.md, GUI_QA.md |
+| Added screenshots | gui_screenshots/atlas2-comparison-1920x1080.png, gui_screenshots/atlas2-network-1366x768.png |
+
+The existing START_DASHBOARD.bat launches this version. The pre-redesign GUI backup is atlas-before-2.zip in the task artifacts folder, alongside the before-change hash manifest atlas-data-before.csv.

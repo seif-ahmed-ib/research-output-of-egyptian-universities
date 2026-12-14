@@ -184,11 +184,14 @@ dialog::backdrop { background: #142d26aa; }
 .dialog-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: start; justify-content: space-between; gap: 12px; padding: 15px 19px; border-bottom: 1px solid var(--line); background: var(--white); }
 .dialog-head h2 { font: 400 1.55rem/1.18 var(--serif); overflow-wrap: anywhere; }
 .dialog-body { padding: 14px 19px 20px; }
-.presentation-controls { position: sticky; z-index: 3; bottom: 0; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; padding: 9px 15px; background: var(--green); color: white; }
-.presentation-controls .button { min-height: 32px; }
+.presentation-controls { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; padding: 9px 15px; background: var(--green); color: white; }
+.presentation-controls .button { min-height: 32px; color: var(--ink); background: var(--white); }
+.presentation-controls .button:hover:not(:disabled) { color: var(--ink); background: #e1eeea; }
+.presentation-controls .button:focus-visible { outline-color: #f3cf87; }
+.presentation-controls .button:disabled { opacity: 1; color: #405661; background: #d7e0e0; border-color: #d7e0e0; }
 .presentation-controls span { margin-inline: 6px; font-size: .84rem; }
-.presenting { font-size: 17px; }
-.presenting .shell { display: block; min-height: calc(100vh - 52px); }
+.presenting { font-size: 17px; height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr) auto; overflow: hidden; }
+.presenting .shell { display: block; min-height: 0; overflow: auto; }
 .presenting .sidebar, .presenting .topbar { display: none; }
 .presenting main { max-width: 1600px; padding-top: 23px; }
 .presenting .chart-row { min-height: 40px; }
@@ -267,3 +270,36 @@ dialog::backdrop { background: #142d26aa; }
   .figure-card { padding: 0; }
   .figure-card img { height: 120px; }
 }
+:root{--paper:#f5f2ea;--white:#fffdf7;--ink:#162933;--muted:#425c61;--green:#183443;--accent:#316b68;--quiet:#e8efeb;--line:#cbd7d4;--gold:#86652c}
+.sidebar{background:#192f3c;color:#f6f1e4;gap:22px;border-top-color:#a88848}
+.sidebar .nav-link,.sidebar .nav-label,.sidebar .course span,.sidebar-foot .arabic{color:#d6e4e2}
+.sidebar .nav-link:hover,.sidebar .nav-link[aria-current=page]{background:#2e5058;color:#fff;border-left-color:#c2a263}
+.sidebar .course strong{color:#fff}.nav-link{min-height:34px;padding-block:5px}
+.sidebar nav{min-height:0}.sidebar-foot{flex-shrink:0}
+.page-head h1{font-size:clamp(2rem,3.5vw,3.1rem)}
+.atlas-network-scroll{overflow-x:auto;background:#eef1eb}
+.atlas-network{display:block;width:100%;min-width:720px;height:clamp(350px,47vh,500px)}
+.network-edge{fill:none;stroke:#477571;stroke-opacity:.43;cursor:pointer}
+.network-edge.is-muted{stroke-opacity:.12}
+.network-edge.is-connected{stroke:#316b68;stroke-opacity:.88}
+.network-edge:hover,.network-edge:focus-visible{stroke:#86652c;stroke-opacity:1}
+.network-node{cursor:pointer}
+.network-node circle{fill:#214a57;stroke:#eef1eb;stroke-width:2}
+.network-node.is-muted circle{fill:#74898a}
+.network-node.is-selected circle,.network-node:hover circle,.network-node:focus-visible circle{fill:#86652c;stroke:#f6e0a7;stroke-width:3}
+.network-node text{fill:var(--ink);font:600 16px var(--sans)}
+.network-node.is-selected text{fill:#684b1b;font-weight:750}
+.lab-snapshots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.lab-snapshots pre{margin:0}
+.lab-change-value{overflow-wrap:anywhere}
+.journey-progress{display:grid;grid-template-columns:repeat(auto-fit,minmax(122px,1fr));gap:6px;padding:0;margin:12px 0;list-style:none}
+.journey-progress li{display:flex;align-items:center;gap:7px;border-bottom:3px solid var(--line);padding:8px;color:var(--muted);font-size:.8rem}
+.journey-progress .is-complete{border-color:var(--accent)}
+.journey-progress [aria-current=step]{background:var(--quiet);border-color:var(--gold);color:var(--ink);font-weight:700}
+.journey-evidence{overflow-wrap:anywhere}
+.journey-evidence .table-wrap + .table-wrap{margin-top:12px}
+.journey-json summary{cursor:pointer;color:var(--accent);font-weight:650}
+@media(max-width:800px){.lab-snapshots{grid-template-columns:minmax(0,1fr)}}
+body.nav-collapsed:not(.presenting) .shell{grid-template-columns:minmax(0,1fr)}
+body.nav-collapsed .sidebar{display:none}
+@media(max-width:680px){.sidebar{gap:8px}.sidebar .nav-link{min-height:30px}}

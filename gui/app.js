@@ -5,6 +5,9 @@ const navigation = document.querySelector('#navigation');
 const dialog = document.querySelector('#record-dialog');
 const controls = document.querySelector('#presentation-controls');
 const routes = {
+  research: ['Research explorer','M4 19h16M6 16V9m6 7V4m6 12v-5'],
+  journey: ['Data journey','M4 6h16M4 12h16M4 18h16'],
+  lab: ['Wrangling lab','M9 4h6m-5 0v7l-5 8h14l-5-8V4'],
   overview: ['Overview', 'M3 10V4h7v6zm11 0V4h7v6zM3 20v-6h7v6zm11 0v-6h7v6z'],
   universities: ['Universities', 'M3 9l9-5 9 5H3zm2 11v-7m5 7v-7m4 7v-7m5 7v-7M3 20h18'],
   publications: ['Publications', 'M6 3h8l4 4v14H6zm8 0v5h4M9 12h6m-6 4h6'],
@@ -18,9 +21,9 @@ const routes = {
 };
 const presentationSteps = [
   ['overview', '', 'Research question'], ['ingestion', 'manifest', 'Acquisition'],
-  ['pipeline', 'cleaning', 'Cleaning'], ['pipeline', 'demos', 'Transformation demonstrations'],
+  ['pipeline', 'cleaning', 'Cleaning'], ['lab', '', 'Transformation demonstrations'],
   ['pipeline', 'joins', 'Integration'], ['quality', 'checks', 'Validation'],
-  ['analytics', 'figures', 'Results'], ['trace', '', 'Live tracing'],
+  ['analytics', 'figures', 'Results'], ['journey', '', 'Live tracing'],
 ];
 const sourceColors = {openalex_only: '#9bcbaf', both: '#f0cc83', crossref_only: '#d1e3f1'};
 const arrow = 'M4 12h15m-6-5l6 5-6 5';
@@ -645,7 +648,7 @@ function trace(params, ticket) {
   results.append(message('Enter a Work ID, choose a seeded random work, or trace a record from Publication Explorer.'));
 }
 
-const renderers = {overview, universities, publications, analytics, pipeline, quality, trace,
+const renderers = {research:researchPage, journey:journeyPage, lab:labPage, overview, universities, publications, analytics, pipeline, quality, trace,
   ingestion: ingestionPage, compliance: compliancePage, team: teamPage};
 
 function activeRoute() {
@@ -662,6 +665,7 @@ function presentationNavigation() {
     el('span', {}, `${Math.max(0, index + 1)} / ${presentationSteps.length} · ${presentationSteps[index]?.[2] || 'Presentation'}`),
     button('Next', () => stepPresentation(1), {disabled: index === presentationSteps.length - 1}),
     link('Validation', 'quality', {}, {button: true, arrow: false}), link('Live trace', 'trace', {}, {button: true, arrow: false}),
+    button('Restart', () => { location.hash = route('overview'); }),
     button(document.fullscreenElement ? 'Leave fullscreen' : 'Fullscreen', toggleFullscreen, {icon: expand}),
     button('Exit presentation', exitPresentation));
 }
@@ -710,14 +714,15 @@ async function render() {
 }
 
 async function start() {
-  for (const [label, pages] of [['Research', ['overview', 'universities', 'publications', 'analytics']],
-    ['Project evidence', ['compliance', 'ingestion', 'pipeline', 'quality', 'trace', 'team']]]) {
+  for (const [label, pages] of [['Research', ['overview', 'research', 'universities', 'publications', 'analytics']],
+    ['Project evidence', ['compliance', 'ingestion', 'pipeline', 'lab', 'quality', 'journey', 'trace', 'team']]]) {
     navigation.append(el('p', {class: 'nav-label'}, label), ...pages.map((page) => {
       const [title, symbol] = routes[page];
       return el('a', {class: 'nav-link', href: route(page), 'data-page': page}, icon(symbol), title);
     }));
   }
   const present = document.querySelector('#present');
+  const toggle = button('Toggle navigation', () => { toggle.setAttribute('aria-expanded',String(!document.body.classList.toggle('nav-collapsed'))); }); toggle.setAttribute('aria-expanded','true'); present.before(toggle);
   present.prepend(icon(expand));
   present.addEventListener('click', () => {
     state.presenting = true;
@@ -740,7 +745,12 @@ async function start() {
   dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
   try {
     [state.overview, state.universities] = await Promise.all([api('overview'), api('universities', {sort: 'name'})]);
-    window.addEventListener('hashchange', () => { window.scrollTo(0, 0); void render(); main.focus({preventScroll: true}); });
+    window.addEventListener('hashchange', () => {
+      window.scrollTo(0, 0);
+      if (state.presenting) document.querySelector('.shell').scrollTop = 0;
+      void render();
+      main.focus({preventScroll: true});
+    });
     await render();
   } catch (error) {
     main.setAttribute('aria-busy', 'false');

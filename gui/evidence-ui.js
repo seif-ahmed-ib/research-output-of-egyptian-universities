@@ -66,9 +66,17 @@ async function compliancePage(params, ticket) {
   const data = await api('compliance');
   if (ticket !== state.view) return;
   const counts = (category) => data.summary[category] || {};
-  const cover = table(['Official category', 'Evidence verified', 'Outstanding or partial'], data.categories.map((category) => [
+  const demonstrations = [
+    ['Verify archive files', 'ingestion', 'manifest'],
+    ['Inspect before/after profiling', 'quality', 'profile'],
+    ['Run wrangling examples', 'lab', ''],
+    ['Inspect validation results', 'quality', 'checks'],
+    ['Open the six official figures', 'analytics', 'figures'],
+  ];
+  const cover = table(['Official category', 'Evidence verified', 'Outstanding or partial', 'Demonstration'], data.categories.map((category, index) => [
     titleCase(category), fmt(counts(category)['VERIFIED PASS'] || 0),
     fmt((counts(category).PARTIAL || 0) + (counts(category)['NOT VERIFIED'] || 0) + (counts(category).FAIL || 0)),
+    link(demonstrations[index][0], demonstrations[index][1], {tab: demonstrations[index][2]}),
   ]), 'Cover-sheet categories');
   const requirements = evidencePager('compliance', {}, ['Requirement', 'Official document', 'Assigned responsibility', 'Status', 'Evidence'],
     (row) => [el('div', {}, el('strong', {}, row['Requirement ID']), el('div', {}, row['Official requirement'])), row['Document page'],
@@ -102,6 +110,15 @@ async function ingestionPage(params, ticket) {
     })], 'Manifest rows', [['Source', 'source', [['', 'All sources'], ...Object.entries(names)]]], data);
   main.replaceChildren(heading('Archive and repeatability', 'Ingestion & provenance',
     'Inspect the four source archives, their collection records and read-only file integrity checks.'), cards,
+  el('div', {class: 'toolbar-actions'}, Object.entries(names).filter(([key]) => key !== '_runs').map(([key, name]) =>
+    button('Verify prepared ' + name + ' file', async () => {
+      dialogBody(name + ' integrity', message('Checking the registered payload…'));
+      try {
+        const {result} = await api('demo', {key: 'hash', input: key});
+        if (dialog.open) dialogBody(name + ' integrity', result ? el('div', {},
+          evidenceStatus(result.status), el('pre', {}, JSON.stringify(result, null, 2))) : message('No registered file is available.'));
+      } catch (error) { if (dialog.open) dialogBody(name + ' integrity', message(error.message, true)); }
+    }))),
   switcher([['manifest', 'Manifest & hashes'], ['collection', 'Collection safeguards'], ['history', 'Historical acquisition']], params.get('tab'), (tab) => {
     if (tab === 'manifest') return manifest;
     if (tab === 'history') return panel('Historical acquisition', 'Separate evidence for historical snapshots and the controlled demonstration.', documentBlock(data.history));
@@ -128,6 +145,25 @@ function excerptButton(key, label = 'View source excerpt') {
   });
 }
 
+function demoChangeTable(before, after) {
+  const fields = value => value && typeof value === 'object' ? Object.entries(value) : [['Value',value]];
+  const left = new Map(fields(before));
+  const right = new Map(fields(after));
+  const changed = [...new Set([...left.keys(),...right.keys()])]
+    .filter(key=>JSON.stringify(left.get(key))!==JSON.stringify(right.get(key)));
+  if (!changed.length) return message('The displayed values are identical.');
+  const preview = (value, present) => {
+    const text = present ? JSON.stringify(value) : '—';
+    return el('span',{class:'lab-change-value'},text.length>150 ? text.slice(0,149)+'…' : text);
+  };
+  return el('div',{},
+    table(['Field or item','Before','After'],changed.slice(0,8).map(key=>[
+      /^\d+$/.test(key) ? 'Item '+(Number(key)+1) : key.replaceAll('_',' '),
+      preview(left.get(key),left.has(key)),preview(right.get(key),right.has(key)),
+    ]),'Changed input and output values',true),
+    changed.length>8 && el('p',{class:'secondary'},'Showing eight changed entries. Both complete outputs appear above.'));
+}
+
 function demoPanel() {
   const container = el('div');
   void api('demo').then(({examples}) => {
@@ -135,21 +171,55 @@ function demoPanel() {
     const value = el('textarea', {rows: 2, maxlength: 1100, dir: 'auto'});
     const edit = field('Example input', value, true);
     const result = el('div');
-    const reset = () => { value.value = examples[picker.value][1]; edit.hidden = !value.value; };
+    const prepared = select('prepared', [['default','Prepared example'],['alternate','Alternate input']]);
+    const alternate = {abstract:'{"Research":[0],"links":[2]}',doi:'DOI: 10.1234/EXAMPLE',dates:'2025-02-30',topics:'Energy and solar power',matching:'Banha Universty',normalize:'  جامعةُ الإسكندرية  ',missing:'alternate',joins:'alternate',relationships:'alternate',groupby:'alternate',validation:'alternate',hash:'crossref'};
+    const explanations = {
+      reshape:'Extract institution names and country codes from nested authorships.',
+      doi:'Remove DOI URL wrappers and normalize case before matching.',
+      missing:'Coerce unparseable values to missing while preserving numeric zero.',
+      duplicates:'Keep the more complete record and retain contributor references.',
+      matching:'Review the similarity score and the margin over the next candidate against the configured cutoffs.',
+      abstract:'Rebuild the abstract by sorting tokens by their saved word positions.',
+      normalize:'Normalize names with the same text function used for matching.',
+      dates:'Parse a valid date and retain the precision provided by the source.',
+      joins:'Compare which left-only, right-only and matching rows each join retains.',
+      relationships:'Deduplicate the university identifiers and form unordered pairs within a work.',
+      groupby:'Count distinct work IDs within each group even when the input repeats a row.',
+      validation:'Identify rows that violate a unique work-key constraint.',
+      hash:'Recalculate SHA-256 for the saved payload and compare it with the manifest.',
+      balance:'Inspect the saved reconciliation balances at release level.',
+    };
+    const reset = () => {
+      value.value = prepared.value === 'alternate' ? alternate[picker.value] : examples[picker.value][1];
+      edit.hidden = !examples[picker.value][1];
+    };
     let generation = 0;
     async function run() {
       const ticket = ++generation;
       result.replaceChildren(message('Running the example…'));
       try {
         const demo = await api('demo', {key: picker.value, input: value.value.trim().replaceAll('\n', ' ')});
-        if (ticket === generation) result.replaceChildren(el('div', {class: 'stack'}, el('p', {class: 'secondary'}, demo.label),
-          el('pre', {dir: 'auto', tabindex: '0', 'aria-label': 'Demonstration result'}, JSON.stringify(demo.result, null, 2)), codeBlock(demo.excerpt)));
+        if (ticket !== generation) return;
+        const {input, ...reshaped} = picker.value === 'reshape' ? demo.result : {};
+        const before = input ?? demo.input;
+        const after = input ? reshaped : demo.result;
+        const hasBefore = before !== '' && before != null;
+        result.replaceChildren(el('div', {class: 'stack'}, el('p', {class: 'secondary'}, demo.label),
+          explanations[picker.value] && el('p', {}, explanations[picker.value]),
+          el('div',{class:'lab-snapshots'},
+            section('Before', hasBefore ? el('pre',{tabindex:0,dir:'auto'},JSON.stringify(before,null,2)) : message('This example has no separate saved input snapshot.')),
+            section('After', el('pre', {dir: 'auto', tabindex: '0', 'aria-label': 'Demonstration result'}, JSON.stringify(after, null, 2)))),
+          hasBefore && section('Changed values',demoChangeTable(before,after)),
+          codeBlock(demo.excerpt)));
       } catch (error) { if (ticket === generation) result.replaceChildren(message(error.message, true)); }
     }
-    picker.addEventListener('change', () => { reset(); void run(); });
+    picker.addEventListener('change', () => { prepared.selectedIndex=0; prepared.options[1].disabled=!alternate[picker.value]; reset(); void run(); });
+    prepared.addEventListener('change', reset);
+    prepared.options[1].disabled = !alternate[picker.value];
     reset();
     container.replaceChildren(panel('Run a wrangling example', 'Educational inputs and saved-release examples are labelled in the result.',
-      [el('div', {class: 'filters'}, field('Operation', picker), edit, button('Run demonstration', run, {primary: true})), result]));
+      [el('div', {class: 'filters'}, field('Operation', picker), field('Prepared input',prepared),edit, button('Run demonstration', run, {primary: true}),
+        button('Reset',()=>{prepared.selectedIndex=0;reset();void run();})),result]));
     void run();
   }).catch((error) => container.replaceChildren(message(error.message, true)));
   return container;
@@ -180,9 +250,14 @@ async function teamPage(params, ticket) {
   const boundary = '## إجابات الأسئلة الستة الرسمية';
   const guide = data.guide || '';
   const index = guide.indexOf(boundary);
+  const roles = (index === -1 ? guide : guide.slice(0,index)).split(/(?=^## [١-٦])/m).slice(1);
+  const names = ['Ahmed','Abu Bakr','Samira','Rawda','Mohamed','Seif'];
+  const shortcuts = [['ingestion',''],['pipeline','joins'],['lab',''],['quality','matching'],['analytics','figures'],['journey','']];
   main.replaceChildren(heading('DSC 412 · Individual discussion', 'Team & defense',
     'Assigned responsibilities and implementation references come from the project guide. Personal contributions require authentic evidence.'),
   panel('دليل المناقشة بالمصري', 'Authoritative Arabic defense guide',
-    switcher([['roles', 'Assigned roles'], ['questions', 'Official questions']], params.get('tab'), (tab) =>
-      documentBlock(index === -1 ? guide : tab === 'roles' ? guide.slice(0, index) : guide.slice(index), true))));
+    switcher([...names.map((name,i)=>[String(i),name]), ['questions', 'Official questions']], params.get('tab'), (tab) =>
+      tab === 'questions' ? documentBlock(index === -1 ? guide : guide.slice(index),true) :
+      el('div',{},link('Open role demonstration',shortcuts[Number(tab)][0],{tab:shortcuts[Number(tab)][1]},{button:true}),
+        documentBlock(roles[Number(tab)],true)))));
 }

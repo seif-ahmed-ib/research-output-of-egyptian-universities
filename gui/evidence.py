@@ -31,6 +31,7 @@ TABLES = {
     "rejected-dates": "data/rejected/rejected_integrated_works.csv",
 }
 EXCERPTS = {
+    "normalize": text_processing.normalize_name,
     "abstract": abstract_rebuilder.rebuild_abstract, "doi": cleaning.normalize_doi,
     "matching": cleaning.match_name, "capital": cleaning.match_universities,
     "headings": scraping.parse_universities, "reshape": collect.openalex_row,
@@ -39,6 +40,13 @@ EXCERPTS = {
     "pagination": collect.fetch_pages, "scraping": scraping.collect_wikipedia, "http": api.HttpClient.get,
 }
 DEMO_LABELS = {
+    "missing": ("Missing-value handling", ""),
+    "normalize": ("Text normalization", "  جامعةُ   القاهرة  "),
+    "joins": ("Inner, left, right and full outer joins", ""),
+    "relationships": ("Relationship extraction", ""),
+    "groupby": ("GroupBy and distinct aggregation", ""),
+    "validation": ("Validation failures", ""),
+    "hash": ("SHA-256 verification", ""),
     "abstract": ("Abstract reconstruction", '{"University":[0],"research":[1],"is":[2],"documented":[3]}'),
     "doi": ("DOI normalization", "https://doi.org/10.1001/JAMANETWORKOPEN.2025.38385"),
     "matching": ("Fuzzy university matching", "Banha University"),
@@ -192,6 +200,40 @@ class Evidence:
         title, default = DEMO_LABELS[key]
         value = value or default
         label = "Educational example · Executes the pipeline function"
+        if key in {"missing","normalize","joins","relationships","groupby","validation","hash"}:
+            alternate = value == "alternate"
+            left = pd.DataFrame({"key":["A","B","B"],"work":["W1","W2","W3" if alternate else "W2"]})
+            right = pd.DataFrame({"key":["B","C"],"label":["Public","Private"]})
+            excerpt_key = {"missing":"duplicates","normalize":"normalize","joins":"integration","relationships":"reshape",
+                           "groupby":"balance","validation":"balance","hash":"manifest"}[key]
+            if key == "missing":
+                value = [None, "unknown", "5", "-2"] if alternate else [None, "", "0", "12"]
+                numeric = pd.to_numeric(pd.Series(value), errors="coerce")
+                result = numeric.astype(object).where(numeric.notna(), None).tolist()
+            elif key == "normalize":
+                result = text_processing.normalize_name(value)
+            elif key == "joins":
+                value = [left.to_dict("records"),right.to_dict("records")]
+                result = {mode:left.merge(right,on="key",how=mode,indicator=True).fillna("Unavailable").to_dict("records")
+                          for mode in ("inner","left","right","outer")}
+            elif key == "relationships":
+                value = ["A", "D", "D"] if alternate else ["A", "A", "B", "C"]
+                from itertools import combinations
+                result = list(combinations(sorted(set(value)),2))
+            elif key == "groupby":
+                value = left.to_dict("records")
+                result = left.groupby("key")["work"].nunique().to_dict()
+            elif key == "validation":
+                value = left["work"].tolist()
+                result = {"duplicate_work_keys": left.loc[left.work.duplicated(),"work"].tolist()}
+            else:
+                preferred = value if value in {"ror","wikipedia","crossref","openalex"} else "openalex"
+                value = sorted(name for name in self.manifest if name.startswith(f"data/raw/{preferred}/"))[:1]
+                result = self.verify_hash(value[0]) if value else None
+                label = "Real manifest verification · Reads the selected registered payload"
+            if key not in {"normalize", "hash"}:
+                label = "Educational example · Related pipeline implementation below"
+            return dict(title=title,label=label,input=value,result=result,excerpt=self.excerpt(excerpt_key))
         if key == "abstract":
             result = abstract_rebuilder.rebuild_abstract(json.loads(value))
         elif key == "doi":
@@ -204,7 +246,9 @@ class Evidence:
                 result = text_processing.tag_topics(value, config["text"]["topics"])
             else:
                 universities = list(self.evidence_rows("data/interim/ror_universities.csv"))
-                result = {"algorithm": cleaning.match_name(value, "", universities, config["matching"]) if universities else None,
+                settings = config["matching"]
+                result = {"algorithm": cleaning.match_name(value, "", universities, settings) if universities else None,
+                          "fuzzy_threshold": settings["fuzzy_threshold"], "minimum_margin": settings["min_margin"],
                           "saved_decision": next((r for r in self.matches or [] if r["name"].casefold() == value.casefold()), None)}
                 label = "Live match against saved ROR data · Manual decision shown separately"
         elif key == "capital":

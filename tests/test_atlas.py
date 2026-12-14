@@ -187,3 +187,49 @@ def test_doi_trace_lookup_and_missing_optional_evidence(request_atlas, tmp_path)
     empty.root = tmp_path
     assert not empty.compliance("", "", "", "", 1, 20)["available"]
     assert empty.evidence_text("docs/TEAM_MEMBER_DEFENSE_GUIDE_AR.md") is None
+
+
+def test_research_comparison_and_network_against_relationship_csv(request_atlas, release):
+    from collections import defaultdict
+    from csv import DictReader
+
+    groups = defaultdict(set)
+    with (release.final / "work_university.csv").open(encoding="utf-8-sig", newline="") as stream:
+        for row in DictReader(stream):
+            groups[row["university_id"]].add(row["work_id"])
+    a, b = sorted(groups, key=lambda key: -len(groups[key]))[:2]
+    comparison = data(request_atlas, "compare", ids=f"{a},{b}")
+    assert [row["metrics"]["works"] for row in comparison["universities"]] == [len(groups[a]), len(groups[b])]
+    assert comparison["shared"][0]["count"] == len(groups[a] & groups[b])
+    assert data(request_atlas, "research-records", pair=f"{a},{b}")["total"] == len(groups[a] & groups[b])
+    network = data(request_atlas, "network", focus=a, limit=20, minimum=2)
+    pairs = [(edge["a"], edge["b"]) for edge in network["edges"]]
+    assert pairs and len(set(pairs)) == len(pairs)
+    for edge in network["edges"]:
+        left, right = edge["a"], edge["b"]
+        assert left < right and a in (left, right)
+        assert edge["count"] == len(groups[left] & groups[right]) >= 2
+
+
+def test_research_analysis_and_prepared_journeys(request_atlas, release):
+    from csv import DictReader
+
+    options = data(request_atlas, "research-options")
+    with (release.final / "work_topic.csv").open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(DictReader(stream))
+    topic_field = next(key for key in rows[0] if key != "work_id")
+    topic = rows[0][topic_field]
+    expected = len({row["work_id"] for row in rows if row[topic_field] == topic})
+    result = data(request_atlas, "analyze", dimension="topic", topic=topic, limit=72)
+    assert next(row for row in result if row["key"] == topic)["works"] == expected
+    assert request_atlas("/api/analyze", {"dimension": "country", "metric": "percent"})[0] == 400
+    country = next(iter(options["dimensions"]["country"]))
+    assert request_atlas("/api/analyze", {"country": country, "metric": "percent"})[0] == 400
+    other = next(key for key in options["dimensions"]["topic"] if key != topic)
+    topic_keys = {row["work_id"] for row in rows if row[topic_field] == topic}
+    other_keys = {row["work_id"] for row in rows if row[topic_field] == other}
+    records = data(request_atlas, "research-records", topic=topic, group_dimension="topic", group_value=other)
+    assert records["total"] == len(topic_keys & other_keys)
+    for work in options["examples"].values():
+        for step in range(8):
+            assert data(request_atlas, "journey", id=work, step=step)["title"]

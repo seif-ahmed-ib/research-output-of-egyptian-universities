@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.dont_write_bytecode = True
 from gui.atlas_data import Atlas, SOURCES, search_text
+from gui.research import DIMENSIONS, METRICS
 from gui.evidence import CATEGORIES, DEMO_LABELS, EXCERPTS, MEMBERS, STATUSES, TABLES
 
 ROOT = Path(__file__).resolve().parent
@@ -22,6 +23,7 @@ STATIC = {
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/evidence-ui.js": ("evidence-ui.js", "text/javascript; charset=utf-8"),
+    "/research-ui.js": ("research-ui.js", "text/javascript; charset=utf-8"),
     "/atlas.svg": ("atlas.svg", "image/svg+xml"),
 }
 WORK_ID = re.compile(r"W-[0-9a-f]{16}")
@@ -125,7 +127,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_content(HTTPStatus.OK, figure.read_bytes(), "image/png")
                     return
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "Record or route not found."})
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+        except (ConnectionError, TimeoutError):
             return
         except ValueError as exc:
             message = str(exc) if type(exc) is ValueError and exc.__cause__ is None else "The request could not be read."
@@ -135,6 +137,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def api(self, path, params):
         atlas = self.server.atlas
+        if path == "/api/research-options":
+            return {"dimensions": {d: atlas.labels(d) for d in DIMENSIONS}, "examples": atlas.prepared()}
+        if path == "/api/compare":
+            return atlas.compare(one(params,"ids",max_length=180))
+        if path == "/api/network":
+            return atlas.network(integer(params,"limit",10,2,20), integer(params,"minimum",1,1,100000),
+                                 choice(params,"group",("",*atlas.labels("group"))), choice(params,"focus",("",*atlas.universities)))
+        if path in ("/api/analyze","/api/research-records"):
+            filters = {d: value for d in DIMENSIONS if (value := choice(params,d,("",*atlas.labels(d))))}
+            if path == "/api/research-records":
+                dimension = choice(params, "group_dimension", ("", *DIMENSIONS))
+                group = (dimension, choice(params, "group_value", tuple(atlas.labels(dimension)))) if dimension else None
+                return atlas.research_records(filters,integer(params,"page",1,1,100000),one(params,"pair"),group)
+            return atlas.analyze(choice(params,"dimension",DIMENSIONS,"university"),choice(params,"metric",METRICS,"works"),
+                                 filters,integer(params,"limit",15,1,72),choice(params,"direction",("desc","asc"),"desc")=="asc")
+        if path == "/api/journey":
+            return atlas.journey(work_id(params),integer(params,"step",0,0,7))
         if path in {"/api/compliance", "/api/ingestion", "/api/evidence-table"}:
             page = integer(params, "page", 1, 1, 100_000)
             size = integer(params, "size", 20, 1, 50)
