@@ -1,7 +1,21 @@
-# Local development artifacts
-.ipynb_checkpoints/
+# Python environment and secrets
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
 .mypy_cache/
 .ruff_cache/
+
+# Generated and temporary data
+demo_run/
+sample_run/
+data/_candidate/
+data/_previous_final/
+*.tmp
+
+# Local development artifacts
+.ipynb_checkpoints/
 node_modules/
 atlas_v3/.runtime/
 atlas_v3/wheelhouse/
