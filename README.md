@@ -13,7 +13,7 @@
 <p align="center">
   <a href="#3-how-to-run">Getting Started</a> ·
   <a href="#6-figures">Research Findings</a> ·
-  <a href="GUI_README_AR.md">Research Atlas</a> ·
+  <a href="atlas_v3/GUIDE_AR.md">Research Atlas V3</a> ·
   <a href="docs/FINAL_COMPLIANCE_AUDIT.md">Academic Evidence</a>
 </p>
 
@@ -47,33 +47,27 @@ First recorded retrieval (UTC): 2026-11-29T15:48:14Z. For the historically impor
 
 ```mermaid
 flowchart TD
-    ROR[ROR] --> COL[Data Collection]
-    OA[OpenAlex] --> COL
-    CR[Crossref] --> COL
-    WIKI[Wikipedia] --> COL
-
-    COL --> RAW[Raw Data Snapshots]
-    RAW --> TXT[Text Processing]
-    RAW --> CLEAN[Data Cleaning]
-    TXT --> INT[Data Integration]
-    CLEAN --> INT
-    INT --> TRANS[Transformation]
-    TRANS --> VAL[Validation]
-    VAL --> PUB[Publishing]
-    PUB --> OUT[Final Datasets and Reports]
-
+    ROR[ROR registry] --> RAW[Raw snapshots and manifest]
+    WIKI[Wikipedia HTML] --> RAW
+    OA[OpenAlex API] --> RAW
+    CR[Crossref API] --> RAW
+    RAW --> VERIFY[Verify SHA-256 and parse sources]
+    VERIFY --> EXTRACT[Extract nested records]
+    EXTRACT --> CLEAN[Clean and match]
+    CLEAN --> TEXT[Dates and text processing]
+    TEXT --> JOIN[DOI integration]
+    JOIN --> TRANS[Transform and aggregate]
+    TRANS --> FIG[Statistics, figures and profiling]
+    FIG --> VAL[Validate and publish]
+    VAL --> OUT[Final CSV tables and reports]
+    OUT --> GUI[Egyptian Research Atlas]
     classDef source fill:#142D3A,stroke:#53C5BA,color:#F1F5F9
     classDef stage fill:#1E293B,stroke:#64748B,color:#F1F5F9
     classDef output fill:#263B38,stroke:#D4B478,color:#F1F5F9
-
-    class ROR,OA,CR,WIKI source
-    class COL,RAW,TXT,CLEAN,INT,TRANS,VAL stage
-    class PUB,OUT output
+    class ROR,WIKI,OA,CR source
+    class RAW,VERIFY,EXTRACT,CLEAN,TEXT,JOIN,TRANS,FIG,VAL stage
+    class OUT,GUI output
 ```
-
-The diagram represents the planned high-level workflow.
-Detailed stage dependencies are defined in the team plan
-and shared data contracts.
 
 ### Technology Stack
 
@@ -84,7 +78,8 @@ and shared data contracts.
 | Python `difflib.SequenceMatcher` | Fuzzy name matching |
 | Matplotlib | Official figures |
 | PyYAML; Pytest | Configuration and tests |
-| Local Python server, HTML/CSS/JS | Research Atlas GUI |
+| Local Python server; Next.js, React, Three.js | Research Atlas V3 |
+| HTML/CSS/JS | Atlas 2.0 academic evidence interface |
 | Git & Git LFS | Version control and large datasets |
 
 ### Repository Structure
@@ -95,13 +90,15 @@ research-output-of-egyptian-universities/
 |-- src/        Python pipeline and validation
 |-- reports/    Quality evidence and figures/
 |-- docs/       Academic audit, requirements and guides
-|-- gui/        Research Atlas interface
+|-- atlas_v3/   Atlas V3 source and offline frontend
+|-- gui/        Atlas 2.0 interface and shared backend
 |-- tests/      Automated tests
 |-- logs/       Execution and verification evidence
 |-- notebooks/  Exploratory notebooks
 |-- config.yaml
 |-- requirements.txt
 |-- dashboard.py
+|-- START_ATLAS_V3.bat
 |-- START_DASHBOARD.bat
 `-- README.md
 ```
@@ -130,21 +127,37 @@ python -m pip check
 
 ```cmd
 python -m pytest -q
-python -m src.pipeline
+python -m src.pipeline stage verify_raw
 python -m src.pipeline trace --random 3 --seed 5
 ```
 
+For a full offline reproduction, run `python -m src.pipeline` in a separate checkout or copy. It regenerates processed data, reports and the README; it is not required to open the saved Atlas release.
+
 The pipeline runs offline from `data/raw`, checking every SHA-256 against `data/raw/MANIFEST.csv`. Configuration: [config.yaml](config.yaml). For optional new collection, create a local `.env` from [the example](.env.example) with an OpenAlex key and contact email; never commit credentials. Use `python -m src.pipeline collect` or `python -m src.pipeline collect --sample 10` for the optional sample. Do not recollect to reproduce the archived release.
 
-### Egyptian Research Atlas
+### Egyptian Research Atlas V3 (recommended)
+
+After environment setup, run from the repository root:
+
+```cmd
+START_ATLAS_V3.bat
+```
+
+Open [localhost:3040](http://127.0.0.1:3040/). Atlas V3 includes the research overview, pipeline evidence, interactive 3D university city, collaboration network, Python wrangling laboratory, research DNA, quality evidence and defense mode. The prebuilt frontend runs offline with the local Python backend; Node.js is only needed to rebuild the frontend.
+
+The V3 startup guard compares SHA-256 hashes of the current release inputs to the bundled snapshot. Start with the archived release files. If the files have been regenerated or changed, the guard may require rebuilding the snapshot and frontend. Do not bypass the guard.
+
+[Arabic V3 guide](atlas_v3/GUIDE_AR.md) · [V3 technical notes](atlas_v3/INTEGRATION.md) · [Executed project notebook](notebooks/Project23_Complete_Notebook.ipynb)
+
+#### Atlas 2.0 (alternate academic evidence interface)
 
 ```cmd
 START_DASHBOARD.bat
 ```
 
-Open [localhost:8766](http://127.0.0.1:8766/) for university and publication exploration, official figures, academic compliance, ingestion, wrangling demonstrations, data quality, record tracing and presentation mode.
+Open [localhost:8766](http://127.0.0.1:8766/) for the earlier research and academic evidence interface. Its Python backend is also used by V3.
 
-[Arabic GUI guide](GUI_README_AR.md) · [Overview screenshot](gui_screenshots/13-overview-1366x768.png) · [Academic evidence screenshot](gui_screenshots/08-compliance-1920x1080.png)
+[Arabic V2 guide](docs/atlas-v2/GUI_README_AR.md) · [V2 overview](docs/atlas-v2/gui_screenshots/13-overview-1366x768.png) · [Academic evidence](docs/atlas-v2/gui_screenshots/08-compliance-1920x1080.png)
 
 ## 4. Row counts
 
@@ -220,10 +233,10 @@ Six assigned roles. One research pipeline. These roles describe assigned respons
 
 ### Project Status
 
-The saved v1.0 release passed 63 automated tests, 23 validation checks and offline reproduction of all 11 final tables. A subsequent fresh GitHub checkout also passed 63 tests and raw/LFS integrity checks. These are recorded release results, not live CI results or guaranteed grades.
+The original computational release passed 63 automated tests, 23 validation checks and offline reproduction of all 11 final tables. A subsequent fresh GitHub checkout also passed 63 tests and raw/LFS integrity checks. The Atlas 2.0 redesign subsequently recorded 65 passing automated tests (see GUI QA). These are historical verification results, not live CI results or guaranteed grades. The defense version is preserved by the `v1.0-defense` Git tag.
 
 - [Final compliance audit](docs/FINAL_COMPLIANCE_AUDIT.md) · [109-item evidence matrix](docs/REQUIREMENTS_TRACEABILITY_MATRIX.csv)
-- [Verification log](logs/final_verification.log) · [GUI QA](GUI_QA.md)
+- [Verification log](logs/final_verification.log) · [Atlas 2.0 QA](docs/atlas-v2/GUI_QA.md)
 - [Submission checklist](docs/FINAL_SUBMISSION_CHECKLIST.md) · [Egyptian Arabic defense guide](docs/TEAM_MEMBER_DEFENSE_GUIDE_AR.md)
 
 Academic and administrative evidence remains incomplete; see the audit for the historical source acquisition, assigned study parameter, contribution evidence and cover sheet limitations.

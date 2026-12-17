@@ -25,7 +25,7 @@ The authoritative release was tested using `.venv\Scripts\python.exe`, Python 3.
 - [Acquisition evidence, 1366×768](gui_screenshots/12-ingestion-1366x768.png)
 - [Research overview, 1366×768](gui_screenshots/13-overview-1366x768.png)
 
-The GUI-only ZIP includes the interface, launcher and read-only reference documents. It uses the project’s existing source modules, generated outputs, raw data and local environment. See [the complete verification log](logs/final_verification.log) for computational-release evidence.
+The GUI-only ZIP includes the interface, launcher and read-only reference documents. It uses the project’s existing source modules, generated outputs, raw data and local environment. See [the complete verification log](../../logs/final_verification.log) for computational-release evidence.
 
 ## Atlas 2.0 redesign acceptance
 
@@ -38,7 +38,7 @@ The GUI-only ZIP includes the interface, launcher and read-only reference docume
 | Offline and credentials | Browser requests outside the local Atlas origin were blocked in QA. The existing allowlist tests denied direct access to the environment and configuration files and refused traversal through evidence endpoints. |
 | Raw integrity shortcuts | Chrome independently displayed matching expected and actual hashes for the prepared ROR, Wikipedia, OpenAlex and Crossref files. |
 | Presentation | Chrome entered and left fullscreen and traversed all eight guided stops with mouse clicks, including Restart. |
-| Captures | [1920×1080 university comparison](gui_screenshots/atlas2-comparison-1920x1080.png) and [1366×768 collaboration network](gui_screenshots/atlas2-network-1366x768.png). |
+| Captures | University comparison (1920×1080) and collaboration network (1366×768); historical captures not included in this repository. |
 
 ### Interpretation and coverage
 

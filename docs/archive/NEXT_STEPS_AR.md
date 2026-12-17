@@ -1,5 +1,7 @@
 # الخطوات الباقية لتسليم Project 23
 
+> **Archived:** Historical pre-submission instructions. Do not execute them against the current release. Use the root README instead.
+
 > الـ ZIP ده فيه الكود كله + ROR + Wikipedia في `data\raw`. **مفيهوش ملفات OpenAlex/Crossref** (787 ملف) لأنها على جهاز Seif. الخطوات من 1 لـ 7 على جهاز Seif، لأن عنده البيانات الحقيقية.
 
 ## أ) على جهاز Seif (فيه البيانات الحقيقية)

@@ -14,6 +14,6 @@ if exist ".venv\Scripts\python.exe" (
 if errorlevel 1 (
     echo.
     echo Atlas needs Python 3.11 and the project's requirements.txt dependencies.
-    echo See GUI_README_AR.md for help.
+    echo See docs/atlas-v2/GUI_README_AR.md for help.
     pause
 )

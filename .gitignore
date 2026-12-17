@@ -1,10 +1,13 @@
-.env
-.venv/
-__pycache__/
-*.pyc
-.pytest_cache/
-demo_run/
-sample_run/
-data/_candidate/
-data/_previous_final/
-*.tmp
+# Local development artifacts
+.ipynb_checkpoints/
+.mypy_cache/
+.ruff_cache/
+node_modules/
+atlas_v3/.runtime/
+atlas_v3/wheelhouse/
+
+# Local defense files
+/Project23_Complete_Presentation.ipynb
+/Project23_Defense_CMD.txt
+/notebooks/Project23_Complete_Notebook_S.ipynb
+/notebooks/verify_notebook_outputs.py

@@ -1,5 +1,7 @@
 # Windows CMD handoff for Project 23
 
+> **Archived:** Historical pre-submission instructions. Do not execute them against the current release. Use the root README instead.
+
 The authoritative workspace has no Git metadata. The genuine sibling checkout has local refs for the six role branches and a modified tracked manifest. Preserve both the genuine history and that checkout’s working changes. The local `feature/member5-transformation` ref currently resolves to the shared scaffold commit `43cd3f9`. The repository does not establish all six students’ contributions. Gather authentic branch references or contemporaneous records instead of attributing files from folder names or creating replacement history.
 
 ## Create an independent publishing checkout
