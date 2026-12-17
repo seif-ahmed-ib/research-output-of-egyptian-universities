@@ -14,11 +14,44 @@
   <a href="#3-how-to-run">Getting Started</a> ·
   <a href="#6-figures">Research Findings</a> ·
   <a href="atlas_v3/GUIDE_AR.md">Research Atlas V3</a> ·
+  <a href="docs/atlas-v3/README.md">Workspace Gallery</a> ·
   <a href="docs/FINAL_COMPLIANCE_AUDIT.md">Academic Evidence</a>
 </p>
 
 ---
 
+
+<!-- atlas-v3-portfolio -->
+## Project at a glance
+
+A reproducible scholarly-data pipeline and an offline interactive research atlas. The archived **2025 research corpus** contains:
+
+| Unique publications | ROR-resolved institutions | Work–institution links | International publications | Partner countries and territories |
+| :---: | :---: | :---: | :---: | :---: |
+| **65,074** | **72** | **89,382** | **25,549 (39.3%)** | **186** |
+
+**787** registered raw files · **11** published tables · **23/23** saved validation checks · **7** original research figures.
+
+[Final dataset](data/final/works.csv) · [Data dictionary](data/final/data_dictionary.csv) · [Executed notebook](notebooks/Project23_Complete_Notebook.ipynb) · [Validation report](reports/validation_report.md)
+
+The counts refer to the archived source snapshots and their selection rules, not all Egyptian research or a university quality ranking.
+
+## Atlas V3 — interactive research explorer
+
+<p align="center">
+  <a href="docs/atlas-v3/screenshots/01-overview.png"><img src="docs/atlas-v3/screenshots/01-overview.png" alt="Atlas V3 research overview" width="100%"></a>
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%"><b>University digital twin</b><br><a href="docs/atlas-v3/screenshots/03-digital-twin.png"><img src="docs/atlas-v3/screenshots/03-digital-twin.png" alt="3D research city" width="100%"></a></td>
+    <td align="center" width="50%"><b>Research DNA</b><br><a href="docs/atlas-v3/screenshots/06-research-dna.png"><img src="docs/atlas-v3/screenshots/06-research-dna.png" alt="Publication provenance and lineage" width="100%"></a></td>
+  </tr>
+</table>
+
+[Explore all eight workspaces](docs/atlas-v3/README.md) · [Run locally](#3-how-to-run) · [Technical notes](atlas_v3/INTEGRATION.md)
+
+The screenshots show the saved research release after the December 2026 maintenance update. Atlas runs locally using the prebuilt static frontend and Python backend.
 
 ## 1. Question
 
@@ -234,6 +267,8 @@ Six assigned roles. One research pipeline. These roles describe assigned respons
 ### Project Status
 
 The original computational release passed 63 automated tests, 23 validation checks and offline reproduction of all 11 final tables. A subsequent fresh GitHub checkout also passed 63 tests and raw/LFS integrity checks. The Atlas 2.0 redesign subsequently recorded 65 passing automated tests (see GUI QA). These are historical verification results, not live CI results or guaranteed grades. The defense version is preserved by the `v1.0-defense` Git tag.
+
+The December 17, 2026 maintenance update ([commit `b3c3593`](https://github.com/seif-ahmed-ib/research-output-of-egyptian-universities/commit/b3c35933c1dd8237531ea9d2320b3afbd023df2a)) recorded 65 passing Python tests, no raw-manifest integrity errors, a successful TypeScript check and production build, and zero known vulnerabilities in the local pnpm audit. GitHub subsequently showed zero open Dependabot alerts. These are dated verification results, not a guarantee of future security.
 
 - [Final compliance audit](docs/FINAL_COMPLIANCE_AUDIT.md) · [109-item evidence matrix](docs/REQUIREMENTS_TRACEABILITY_MATRIX.csv)
 - [Verification log](logs/final_verification.log) · [Atlas 2.0 QA](docs/atlas-v2/GUI_QA.md)
